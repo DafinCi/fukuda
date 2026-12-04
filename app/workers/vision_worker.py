@@ -1,0 +1,404 @@
+"""Non-blocking QThread pipeline for camera capture, pose estimation, and FST tracking."""
+
+from collections import deque
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtGui import QImage
+
+from app.config import AppConfig
+from app.core.camera import CameraStream, transform_frame
+from app.core.pose_detector import OfflinePoseDetector, draw_pose_overlay
+from app.core.precheck import PreTestChecker
+from app.core.session_engine import FSTSessionEngine
+from app.models.domain import PoseFrame
+from app.sensors.aruco_provider import ArucoOrientationProvider
+from app.sensors.base import OrientationProvider
+from app.sensors.pose_provider import PoseOrientationProvider
+
+_FRAME_EMIT_INTERVAL_S = 0.04  # <= 25 FPS UI preview throttle
+_RETRY_SLEEP_MS = 15
+_SUPPORTED_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
+_SUPPORTED_SENSOR_MODES: tuple[str, ...] = ("camera_pose", "camera_aruco")
+
+
+class VisionWorker(QThread):
+    """Background worker executing camera capture, CV inference, and FST state tracking."""
+
+    frame_ready = Signal(QImage)
+    precheck_updated = Signal(object)
+    live_metrics_updated = Signal(object)
+    session_event = Signal(str)
+    summary_ready = Signal(object)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        config: AppConfig,
+        camera_factory: Callable[[int], Any] | None = None,
+        pose_detector_factory: Callable[[Path], Any] | None = None,
+        max_consecutive_failures: int = 15,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if int(max_consecutive_failures) < 1:
+            raise ValueError(
+                f"max_consecutive_failures must be >= 1, got {max_consecutive_failures!r}"
+            )
+
+        self._config = config
+        self._camera_factory = (
+            camera_factory
+            if camera_factory is not None
+            else (lambda idx: CameraStream(idx))
+        )
+        self._pose_detector_factory = (
+            pose_detector_factory
+            if pose_detector_factory is not None
+            else (lambda path: OfflinePoseDetector(path))
+        )
+        self._max_consecutive_failures = int(max_consecutive_failures)
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._commands: deque[tuple[Any, ...]] = deque()
+
+        self._desired_camera_index = 0
+        self._desired_rotation_deg = 0
+        self._desired_mirror = False
+        self._desired_sensor_mode = "camera_pose"
+        self._last_precheck_args: tuple[float, str, int | None] | None = None
+
+        self._engine = FSTSessionEngine(config)
+        self._pose_provider = PoseOrientationProvider()
+        self._aruco_provider = ArucoOrientationProvider(
+            marker_size_m=config.aruco_marker_size_m
+        )
+        self._prechecker = PreTestChecker(require_aruco=False)
+
+    @Slot(int, int, bool, str)
+    def configure(
+        self,
+        camera_index: int,
+        rotation_deg: int,
+        mirror: bool,
+        sensor_mode: str,
+    ) -> None:
+        """Thread-safely update camera index, frame orientation, and active sensor mode."""
+        idx = int(camera_index)
+        if idx < 0:
+            raise ValueError(f"Indeks kamera tidak boleh negatif: {camera_index!r}")
+
+        rot = int(rotation_deg)
+        if rot not in _SUPPORTED_ROTATIONS:
+            raise ValueError(
+                f"Rotasi frame harus salah satu dari {_SUPPORTED_ROTATIONS}, bukan {rotation_deg!r}"
+            )
+
+        mode = _validate_sensor_mode(sensor_mode)
+        with self._lock:
+            self._desired_camera_index = idx
+            self._desired_rotation_deg = rot
+            self._desired_mirror = bool(mirror)
+            self._desired_sensor_mode = mode
+            self._commands.append(("configure_mode", mode))
+
+    @Slot(float, str, object)
+    def begin_precheck(
+        self,
+        height_cm: float,
+        sensor_mode: str,
+        target_steps: int | None = None,
+    ) -> None:
+        """Thread-safely configure participant session parameters and enter PRECHECK."""
+        resolved_height = float(height_cm)
+        if not np.isfinite(resolved_height) or resolved_height <= 0.0:
+            raise ValueError("Tinggi badan peserta harus berupa angka positif yang valid.")
+
+        mode = _validate_sensor_mode(sensor_mode)
+        if target_steps is not None and (
+            isinstance(target_steps, bool) or int(target_steps) < 1
+        ):
+            raise ValueError("Target langkah harus minimal 1 langkah.")
+        resolved_target = None if target_steps is None else int(target_steps)
+
+        with self._lock:
+            self._desired_sensor_mode = mode
+            self._commands.append(("begin_precheck", resolved_height, mode, resolved_target))
+
+    @Slot()
+    def start_calibration(self) -> None:
+        """Thread-safely request transition into 3-second calibration."""
+        with self._lock:
+            self._commands.append(("start_calibration",))
+
+    @Slot()
+    def stop_manual(self) -> None:
+        """Thread-safely request immediate manual stop and summary emission."""
+        with self._lock:
+            self._commands.append(("stop_manual",))
+
+    @Slot()
+    def cancel_test(self) -> None:
+        """Thread-safely cancel any active session and return engine to IDLE."""
+        with self._lock:
+            self._commands.append(("cancel_test",))
+
+    @Slot()
+    def stop_worker(self, timeout_ms: int = 3000) -> None:
+        """Signal the capture loop to exit cleanly and wait for thread shutdown."""
+        self._stop_event.set()
+        self.requestInterruption()
+        finished = True
+        if self.isRunning():
+            finished = self.wait(int(timeout_ms))
+        if finished:
+            self._stop_event.clear()
+
+    def run(self) -> None:
+        """Execute camera capture, transformation, pose/ArUco inference, and tracking."""
+        camera: Any | None = None
+        pose_detector: Any | None = None
+        active_camera_index: int | None = None
+        consecutive_failures = 0
+        loop_start_s = time.monotonic()
+        last_emit_s: float | None = None
+
+        try:
+            pose_detector = self._pose_detector_factory(self._config.model_path)
+
+            while not self._should_stop():
+                now_s = time.monotonic()
+                self._drain_commands(now_s)
+                if self._should_stop():
+                    break
+
+                cam_idx, rot_deg, mirror, sensor_mode = self._snapshot_config()
+
+                if camera is None or active_camera_index != cam_idx:
+                    camera_to_close = camera
+                    camera = None
+                    _safe_close(camera_to_close, "release")
+
+                    candidate = self._camera_factory(cam_idx)
+                    camera = candidate
+                    if not candidate.open():
+                        self.error_occurred.emit(
+                            f"Kamera indeks {cam_idx} tidak dapat dibuka. Periksa sambungan kamera."
+                        )
+                        break
+                    active_camera_index = cam_idx
+                    consecutive_failures = 0
+
+                ok, raw_frame = camera.read()
+                if not ok or raw_frame is None or raw_frame.size == 0:
+                    consecutive_failures += 1
+                    if consecutive_failures >= self._max_consecutive_failures:
+                        self.error_occurred.emit(
+                            "Koneksi kamera terputus. Periksa kabel atau aplikasi kamera lalu coba lagi."
+                        )
+                        break
+                    self.msleep(_RETRY_SLEEP_MS)
+                    continue
+
+                consecutive_failures = 0
+                frame_bgr = transform_frame(raw_frame, rotation_deg=rot_deg, mirror=mirror)
+
+                detect_now_s = time.monotonic()
+                timestamp_ms = max(0, int((detect_now_s - loop_start_s) * 1000.0))
+                pose = pose_detector.detect(frame_bgr, timestamp_ms)
+
+                # Apply any commands submitted during inference before advancing session state.
+                step_now_s = time.monotonic()
+                self._drain_commands(step_now_s)
+                if self._should_stop():
+                    break
+                _, _, _, sensor_mode = self._snapshot_config()
+
+                if (
+                    last_emit_s is None
+                    or (step_now_s - last_emit_s) >= _FRAME_EMIT_INTERVAL_S
+                ):
+                    annotated = draw_pose_overlay(frame_bgr, pose)
+                    self.frame_ready.emit(_bgr_to_qimage(annotated))
+                    last_emit_s = step_now_s
+
+                self._process_session_step(frame_bgr, pose, sensor_mode, step_now_s)
+
+        except Exception as exc:
+            self.error_occurred.emit(f"Terjadi kesalahan pemrosesan kamera/pose: {exc}")
+        finally:
+            _safe_close(camera, "release")
+            _safe_close(pose_detector, "close")
+            self._stop_event.clear()
+
+    def _should_stop(self) -> bool:
+        return self._stop_event.is_set() or self.isInterruptionRequested()
+
+    def _snapshot_config(self) -> tuple[int, int, bool, str]:
+        with self._lock:
+            return (
+                self._desired_camera_index,
+                self._desired_rotation_deg,
+                self._desired_mirror,
+                self._desired_sensor_mode,
+            )
+
+    def _drain_commands(self, now_s: float) -> None:
+        with self._lock:
+            pending = list(self._commands)
+            self._commands.clear()
+
+        for cmd in pending:
+            self._execute_command(cmd, now_s)
+
+    def _execute_command(self, cmd: tuple[Any, ...], now_s: float) -> None:
+        kind = cmd[0]
+        if kind == "configure_mode":
+            mode = cmd[1]
+            self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
+            if (
+                self._engine.state == "PRECHECK"
+                and self._last_precheck_args is not None
+                and self._last_precheck_args[1] != mode
+            ):
+                height_cm, _, target_steps = self._last_precheck_args
+                self._last_precheck_args = (height_cm, mode, target_steps)
+                self._engine.begin_precheck(height_cm, mode, target_steps)
+                self._reset_providers()
+            return
+
+        if kind == "begin_precheck":
+            _, height_cm, mode, target_steps = cmd
+            self._last_precheck_args = (height_cm, mode, target_steps)
+            self._engine.begin_precheck(height_cm, mode, target_steps)
+            self._reset_providers()
+            self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
+            return
+
+        if kind == "start_calibration":
+            if self._engine.state in ("PRECHECK", "CALIBRATING"):
+                self._reset_providers()
+                self._engine.start_calibration(now_s)
+            return
+
+        if kind == "stop_manual":
+            if self._engine.state == "RUNNING":
+                summary = self._engine.stop_manual(now_s)
+                live, _ = self._engine.process_frame(None, None, now_s)
+                self.live_metrics_updated.emit(live)
+                self.summary_ready.emit(summary)
+            return
+
+        if kind == "cancel_test":
+            self._last_precheck_args = None
+            self._engine.cancel()
+            self._reset_providers()
+            idle_live, _ = self._engine.process_frame(None, None, now_s)
+            self.live_metrics_updated.emit(idle_live)
+
+    def _reset_providers(self) -> None:
+        self._pose_provider.reset()
+        self._aruco_provider.reset()
+
+    def _active_provider(self, sensor_mode: str) -> OrientationProvider:
+        if sensor_mode == "camera_aruco":
+            return self._aruco_provider
+        return self._pose_provider
+
+    def _process_session_step(
+        self,
+        frame_bgr: np.ndarray,
+        pose: PoseFrame | None,
+        sensor_mode: str,
+        now_s: float,
+    ) -> None:
+        state = self._engine.state
+        if state not in ("PRECHECK", "CALIBRATING", "RUNNING"):
+            return
+
+        aruco_mode = sensor_mode == "camera_aruco"
+        provider = self._active_provider(sensor_mode)
+        orientation = provider.update(frame_bgr, pose, now_s)
+        aruco_fallback_used = bool(aruco_mode and self._aruco_provider.last_used_fallback)
+        aruco_detected: bool | None = (
+            (orientation is not None and not aruco_fallback_used)
+            if aruco_mode
+            else None
+        )
+
+        if state == "PRECHECK":
+            status = self._prechecker.evaluate(
+                frame_bgr,
+                pose,
+                aruco_detected=aruco_detected,
+            )
+            self.precheck_updated.emit(status)
+            return
+
+        live, event = self._engine.process_frame(
+            pose,
+            orientation,
+            now_s,
+            aruco_fallback_used=aruco_fallback_used,
+        )
+        if event == "calibration_done":
+            baseline = self._engine.get_calibration_baseline()
+            if baseline is not None:
+                provider.set_zero_offset(
+                    baseline.baseline_yaw_deg,
+                    baseline.baseline_tilt_deg,
+                )
+        elif event == "calibration_failed":
+            self._reset_providers()
+
+        self.live_metrics_updated.emit(live)
+        if event is not None:
+            self.session_event.emit(event)
+            if event == "completed":
+                summary = self._engine.get_summary()
+                if summary is not None:
+                    self.summary_ready.emit(summary)
+
+
+def _validate_sensor_mode(sensor_mode: str) -> str:
+    if not isinstance(sensor_mode, str):
+        raise ValueError(f"Mode sensor tidak valid: {sensor_mode!r}")
+    mode = sensor_mode.strip()
+    if mode not in _SUPPORTED_SENSOR_MODES:
+        raise ValueError(
+            f"Mode sensor harus salah satu dari {_SUPPORTED_SENSOR_MODES}, bukan {sensor_mode!r}"
+        )
+    return mode
+
+
+def _bgr_to_qimage(frame_bgr: np.ndarray) -> QImage:
+    if frame_bgr.ndim == 2:
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_GRAY2RGB)
+    elif frame_bgr.ndim == 3 and frame_bgr.shape[2] == 4:
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGRA2RGB)
+    else:
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    contiguous = np.ascontiguousarray(rgb)
+    height, width, _ = contiguous.shape
+    return QImage(
+        contiguous.data,
+        width,
+        height,
+        int(contiguous.strides[0]),
+        QImage.Format.Format_RGB888,
+    ).copy()
+
+
+def _safe_close(resource: Any | None, method_name: str) -> None:
+    if resource is None:
+        return
+    try:
+        getattr(resource, method_name)()
+    except Exception:
+        pass

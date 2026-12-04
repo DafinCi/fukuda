@@ -1,0 +1,513 @@
+"""Tests for bundled offline assets, AudioCuePlayer, and VisionWorker QThread."""
+
+from dataclasses import replace
+from pathlib import Path
+import time
+import wave
+
+import cv2
+import numpy as np
+import pytest
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtPdf import QPdfDocument
+
+from app.audio.cue_player import AudioCuePlayer
+from app.config import load_config
+from app.core.pose_detector import OfflinePoseDetector
+from app.models.domain import Landmark2D, PoseFrame
+from app.workers.vision_worker import VisionWorker
+
+
+def _standing_pose(
+    t: float,
+    *,
+    left_lift: float = 0.0,
+    right_lift: float = 0.0,
+    yaw_rad: float = 0.0,
+    tilt_rad: float = 0.0,
+    frame_width: int = 320,
+    frame_height: int = 240,
+) -> PoseFrame:
+    half_w = 0.12
+    dx = half_w * float(np.cos(yaw_rad))
+    dz = half_w * float(np.sin(yaw_rad))
+    dy = half_w * float(np.sin(tilt_rad))
+    lm = {
+        "nose": Landmark2D(0.5, 0.12, 0.0, 0.95),
+        "left_ear": Landmark2D(0.53, 0.12, 0.0, 0.95),
+        "right_ear": Landmark2D(0.47, 0.12, 0.0, 0.95),
+        "left_shoulder": Landmark2D(0.5 + dx, 0.25 - dy, -dz, 0.95),
+        "right_shoulder": Landmark2D(0.5 - dx, 0.25 + dy, +dz, 0.95),
+        "left_hip": Landmark2D(0.5 + 0.8 * dx, 0.50 - 0.8 * dy, -0.8 * dz, 0.95),
+        "right_hip": Landmark2D(0.5 - 0.8 * dx, 0.50 + 0.8 * dy, +0.8 * dz, 0.95),
+        "left_knee": Landmark2D(0.56, 0.68 - left_lift * 0.8, 0.0, 0.95),
+        "right_knee": Landmark2D(0.44, 0.68 - right_lift * 0.8, 0.0, 0.95),
+        "left_ankle": Landmark2D(0.56, 0.85 - left_lift, 0.0, 0.95),
+        "right_ankle": Landmark2D(0.44, 0.85 - right_lift, 0.0, 0.95),
+    }
+    return PoseFrame(
+        timestamp_s=t,
+        landmarks=lm,
+        frame_width=frame_width,
+        frame_height=frame_height,
+    )
+
+
+class _FlakyCamera:
+    def __init__(self, frames_before_fail: int = 3):
+        self.count = 0
+        self.frames_before_fail = frames_before_fail
+        self.released = False
+
+    def open(self) -> bool:
+        return True
+
+    def read(self):
+        self.count += 1
+        if self.count <= self.frames_before_fail:
+            return True, np.full((240, 320, 3), 120, dtype=np.uint8)
+        return False, None
+
+    def release(self) -> None:
+        self.released = True
+
+
+class _UnopenableCamera:
+    def __init__(self):
+        self.released = False
+
+    def open(self) -> bool:
+        return False
+
+    def read(self):
+        return False, None
+
+    def release(self) -> None:
+        self.released = True
+
+
+class _NoopPoseDetector:
+    def __init__(self):
+        self.closed = False
+
+    def detect(self, frame_bgr, timestamp_ms):
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+class _ScriptedCamera:
+    def __init__(self, frames: list[np.ndarray] | None = None, loop_last: bool = True, delay_s: float = 0.005):
+        self._frames = frames if frames is not None else [np.full((240, 320, 3), 140, dtype=np.uint8)]
+        self._loop_last = loop_last
+        self._delay_s = delay_s
+        self.index = 0
+        self.opened = False
+        self.released = False
+
+    def open(self) -> bool:
+        self.opened = True
+        return True
+
+    def read(self):
+        if self._delay_s > 0.0:
+            time.sleep(self._delay_s)
+        if self.index < len(self._frames):
+            frame = self._frames[self.index]
+            self.index += 1
+            return True, frame
+        if self._loop_last:
+            return True, self._frames[-1]
+        return False, None
+
+    def release(self) -> None:
+        self.released = True
+
+
+class _RecordingPoseDetector:
+    def __init__(self, pose_fn=None):
+        self.seen_shapes: list[tuple[int, int, int]] = []
+        self.seen_top_left_pixels: list[tuple[int, int, int]] = []
+        self.closed = False
+        self._pose_fn = pose_fn
+
+    def detect(self, frame_bgr, timestamp_ms):
+        self.seen_shapes.append(frame_bgr.shape)
+        self.seen_top_left_pixels.append(tuple(int(v) for v in frame_bgr[0, 0]))
+        if self._pose_fn is None:
+            return None
+        return self._pose_fn(frame_bgr, timestamp_ms)
+
+    def close(self):
+        self.closed = True
+
+
+def test_bundled_offline_assets_exist_and_are_valid_wavs(qtbot):
+    cfg = load_config()
+    assert cfg.model_path.exists() and cfg.model_path.stat().st_size > 1_000_000
+
+    pdf_path = cfg.assets_dir / "aruco_marker_14cm.pdf"
+    assert pdf_path.exists() and pdf_path.stat().st_size > 1000
+
+    doc = QPdfDocument()
+    doc.load(str(pdf_path))
+    assert doc.pageCount() == 1
+    page_pt = doc.pagePointSize(0)
+    assert abs(page_pt.width() - 595.28) < 1.0
+    assert abs(page_pt.height() - 841.89) < 1.0
+
+    rendered = doc.render(0, QSize(1240, 1754))
+    canvas = QImage(rendered.size(), QImage.Format.Format_RGB888)
+    canvas.fill(Qt.GlobalColor.white)
+    painter = QPainter(canvas)
+    painter.drawImage(0, 0, rendered)
+    painter.end()
+    arr = np.frombuffer(canvas.constBits(), dtype=np.uint8).reshape(
+        canvas.height(), canvas.width(), 3
+    )
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    detector = cv2.aruco.ArucoDetector(
+        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    )
+    corners, ids, _ = detector.detectMarkers(gray)
+    assert ids is not None and 0 in ids.reshape(-1)
+    c = corners[0][0]
+    width_mm = float(np.linalg.norm(c[1] - c[0])) * 210.0 / 1240.0
+    height_mm = float(np.linalg.norm(c[3] - c[0])) * 297.0 / 1754.0
+    assert 139.0 <= width_mm <= 141.0
+    assert 139.0 <= height_mm <= 141.0
+    doc.close()
+
+    for name in ("kalibrasi", "mulai", "setengah", "selesai"):
+        wav_path = cfg.audio_dir / f"{name}.wav"
+        assert wav_path.exists()
+        with wave.open(str(wav_path), "rb") as w:
+            assert w.getnframes() > 0
+            assert w.getsampwidth() == 2
+            assert w.getnchannels() == 1
+
+
+def test_real_offline_pose_detector_smoke_with_bundled_model():
+    cfg = load_config()
+    detector = OfflinePoseDetector(cfg.model_path)
+    try:
+        blank_bgr = np.zeros((240, 320, 3), dtype=np.uint8)
+        assert detector.detect(blank_bgr, 0) is None
+        assert detector.detect(blank_bgr, 33) is None
+    finally:
+        detector.close()
+        detector.close()
+
+
+def test_audio_cue_player_safe_when_missing_or_muted(qtbot, tmp_path: Path):
+    cfg = load_config()
+    player = AudioCuePlayer(cfg.audio_dir)
+    assert player.play("nonexistent") is False
+    assert player.play("kalibrasi") is True
+
+    player.set_muted(True)
+    assert player.play("mulai") is False
+
+    player.set_muted(False)
+    assert player.play("selesai") is True
+
+    empty_player = AudioCuePlayer(tmp_path / "missing_audio_dir")
+    assert empty_player.play("mulai") is False
+
+
+def test_vision_worker_handles_mid_test_camera_disconnect(qtbot):
+    cfg = load_config()
+    fake_cam = _FlakyCamera(frames_before_fail=2)
+    fake_detector = _NoopPoseDetector()
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: fake_cam,
+        pose_detector_factory=lambda path: fake_detector,
+        max_consecutive_failures=5,
+    )
+    errors: list[str] = []
+    worker.error_occurred.connect(errors.append)
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_pose")
+    worker.start()
+    qtbot.waitUntil(lambda: len(errors) > 0, timeout=4000)
+    worker.stop_worker()
+    assert fake_cam.released is True
+    assert fake_detector.closed is True
+    assert "kamera" in errors[0].lower()
+
+
+def test_vision_worker_handles_camera_open_failure_and_releases_resources(qtbot):
+    cfg = load_config()
+    bad_cam = _UnopenableCamera()
+    fake_detector = _NoopPoseDetector()
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: bad_cam,
+        pose_detector_factory=lambda path: fake_detector,
+    )
+    errors: list[str] = []
+    worker.error_occurred.connect(errors.append)
+    worker.configure(camera_index=2, rotation_deg=0, mirror=False, sensor_mode="camera_pose")
+    worker.start()
+    qtbot.waitUntil(lambda: len(errors) > 0, timeout=4000)
+    worker.stop_worker()
+    assert bad_cam.released is True
+    assert fake_detector.closed is True
+    assert "kamera" in errors[0].lower()
+
+
+def test_vision_worker_transforms_frame_before_pose_and_throttles_frame_ready(qtbot):
+    cfg = load_config()
+    # Raw 120x200 landscape image; top-left pixel has unique BGR marker (10, 20, 30).
+    # Rotate 90 CW -> (200, 120), marker moves to top-right (0, 119).
+    # Then mirror horizontally -> marker moves back to top-left (0, 0).
+    raw_frame = np.full((120, 200, 3), 128, dtype=np.uint8)
+    raw_frame[0, 0] = (10, 20, 30)
+
+    cam = _ScriptedCamera(frames=[raw_frame] * 12, loop_last=True, delay_s=0.002)
+    detector = _RecordingPoseDetector()
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+    emitted_images: list[QImage] = []
+    worker.frame_ready.connect(emitted_images.append)
+    worker.configure(camera_index=0, rotation_deg=90, mirror=True, sensor_mode="camera_pose")
+    worker.start()
+    qtbot.waitUntil(lambda: len(detector.seen_shapes) >= 10, timeout=4000)
+    worker.stop_worker()
+
+    assert all(shape == (200, 120, 3) for shape in detector.seen_shapes)
+    assert detector.seen_top_left_pixels[0] == (10, 20, 30)
+    assert len(emitted_images) >= 1
+    assert len(emitted_images) < len(detector.seen_shapes)
+    assert emitted_images[0].width() == 120
+    assert emitted_images[0].height() == 200
+    assert emitted_images[0].format() == QImage.Format.Format_RGB888
+    assert cam.released is True
+    assert detector.closed is True
+
+
+def test_vision_worker_precheck_calibration_zero_offset_completion_and_rerun_reset(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.12)
+
+    state = {"phase": "trial1_cal", "step_tick": 0}
+
+    def pose_fn(frame_bgr, timestamp_ms):
+        h, w = frame_bgr.shape[:2]
+        t = timestamp_ms / 1000.0
+        phase = state["phase"]
+        if phase == "trial1_cal":
+            # Standing rotated +18 deg yaw, -6 deg tilt during calibration
+            return _standing_pose(
+                t,
+                yaw_rad=np.deg2rad(18.0),
+                tilt_rad=np.deg2rad(-6.0),
+                frame_width=w,
+                frame_height=h,
+            )
+        if phase == "trial1_hold_zero":
+            # Same standing posture right after calibration -> must read ~0 deg!
+            return _standing_pose(
+                t,
+                yaw_rad=np.deg2rad(18.0),
+                tilt_rad=np.deg2rad(-6.0),
+                frame_width=w,
+                frame_height=h,
+            )
+        if phase == "trial1_steps":
+            idx = state["step_tick"]
+            state["step_tick"] += 1
+            step_num = idx // 3
+            lift = 0.08 if (idx % 3 == 1) else 0.0
+            is_left = step_num % 2 == 0
+            return _standing_pose(
+                t,
+                left_lift=lift if is_left else 0.0,
+                right_lift=0.0 if is_left else lift,
+                yaw_rad=np.deg2rad(18.0),
+                tilt_rad=np.deg2rad(-6.0),
+                frame_width=w,
+                frame_height=h,
+            )
+        # Trial 2: neutral 0 deg posture
+        return _standing_pose(t, yaw_rad=0.0, tilt_rad=0.0, frame_width=w, frame_height=h)
+
+    cam = _ScriptedCamera(delay_s=0.015)
+    detector = _RecordingPoseDetector(pose_fn=pose_fn)
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    prechecks = []
+    metrics = []
+    events = []
+    summaries = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.live_metrics_updated.connect(metrics.append)
+    worker.session_event.connect(events.append)
+    worker.summary_ready.connect(summaries.append)
+
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=4)
+    worker.start()
+
+    qtbot.waitUntil(lambda: len(prechecks) > 0 and prechecks[-1].ready is True, timeout=4000)
+
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+
+    # Hold same +18 deg / -6 deg posture during RUNNING; zero-offset must yield ~0 deg
+    state["phase"] = "trial1_hold_zero"
+    hold_start = len(metrics)
+    qtbot.waitUntil(lambda: len(metrics) >= hold_start + 3, timeout=4000)
+    running_hold = [m for m in metrics[hold_start:] if m.state == "RUNNING"]
+    assert len(running_hold) >= 2
+    assert abs(running_hold[-1].yaw_deg) < 2.0
+    assert abs(running_hold[-1].tilt_deg) < 1.5
+
+    # Now drive 4 steps to trigger auto-completion (use >= 0.25s step cadence)
+    cam._delay_s = 0.09
+    state["phase"] = "trial1_steps"
+    qtbot.waitUntil(lambda: "completed" in events and len(summaries) == 1, timeout=6000)
+    assert summaries[0].completion_status == "completed"
+    assert summaries[0].step_count == 4
+
+    # Trial 2: start new trial at 0 deg; provider.reset() must clear prior +18 deg offset!
+    cam._delay_s = 0.015
+    state["phase"] = "trial2_neutral"
+    events.clear()
+    worker.begin_precheck(170.0, "camera_pose", target_steps=4)
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+    t2_start = len(metrics)
+    qtbot.waitUntil(lambda: len(metrics) >= t2_start + 3, timeout=4000)
+    trial2_running = [m for m in metrics[t2_start:] if m.state == "RUNNING"]
+    assert len(trial2_running) >= 2
+    assert abs(trial2_running[-1].yaw_deg) < 1.5
+    assert abs(trial2_running[-1].tilt_deg) < 1.5
+
+    worker.stop_worker()
+
+
+def test_vision_worker_manual_stop_cancel_reconfigure_and_aruco_precheck(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.10)
+
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    marker = cv2.aruco.generateImageMarker(aruco_dict, 0, 120)
+    marker_frame = np.full((240, 320, 3), 240, dtype=np.uint8)
+    marker_frame[60:180, 100:220] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
+    blank_frame = np.full((240, 320, 3), 240, dtype=np.uint8)
+
+    cam0 = _ScriptedCamera(frames=[marker_frame], loop_last=True, delay_s=0.01)
+    cam1 = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.01)
+    cameras = {0: cam0, 1: cam1}
+
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0])
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cameras[idx],
+        pose_detector_factory=lambda path: detector,
+    )
+
+    prechecks = []
+    metrics = []
+    events = []
+    summaries = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.live_metrics_updated.connect(metrics.append)
+    worker.session_event.connect(events.append)
+    worker.summary_ready.connect(summaries.append)
+
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_aruco")
+    worker.begin_precheck(170.0, "camera_aruco", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(
+        lambda: len(prechecks) > 0 and prechecks[-1].ready is True and prechecks[-1].aruco_visible is True,
+        timeout=4000,
+    )
+
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+
+    # Switch camera index mid-session to cam1 (no ArUco marker -> triggers fallback_active)
+    worker.configure(camera_index=1, rotation_deg=0, mirror=False, sensor_mode="camera_aruco")
+    qtbot.waitUntil(lambda: cam0.released is True and cam1.opened is True, timeout=4000)
+    qtbot.waitUntil(lambda: any(m.state == "RUNNING" and m.fallback_active for m in metrics), timeout=4000)
+
+    worker.stop_manual()
+    qtbot.waitUntil(lambda: len(summaries) == 1, timeout=4000)
+    assert summaries[0].completion_status == "manual_stop"
+    assert summaries[0].clinical_flag == "Tidak Lengkap"
+
+    worker.cancel_test()
+    qtbot.waitUntil(lambda: len(metrics) > 0 and metrics[-1].state == "IDLE", timeout=4000)
+
+    worker.stop_worker()
+    assert cam1.released is True
+    assert detector.closed is True
+
+
+def test_vision_worker_calibration_failure_reverts_to_precheck_and_validates_inputs(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cam = _ScriptedCamera(delay_s=0.01)
+    detector = _NoopPoseDetector()
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    with pytest.raises(ValueError):
+        worker.configure(0, 45, False, "camera_pose")
+    with pytest.raises(ValueError):
+        worker.configure(0, 0, False, "invalid_mode")
+    with pytest.raises(ValueError):
+        worker.begin_precheck(-10.0, "camera_pose")
+    with pytest.raises(ValueError):
+        worker.begin_precheck(170.0, "camera_pose", target_steps=0)
+
+    events = []
+    prechecks = []
+    worker.session_event.connect(events.append)
+    worker.precheck_updated.connect(prechecks.append)
+
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=10)
+    worker.start()
+    qtbot.waitUntil(lambda: len(prechecks) > 0, timeout=4000)
+
+    # Noop pose detector returns None -> calibration fails and reverts to PRECHECK
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_failed" in events, timeout=4000)
+
+    # Switch sensor mode while in PRECHECK -> require_aruco becomes True
+    precheck_count = len(prechecks)
+    worker.configure(0, 0, False, "camera_aruco")
+    qtbot.waitUntil(
+        lambda: len(prechecks) > precheck_count and prechecks[-1].aruco_visible is False,
+        timeout=4000,
+    )
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True
+
+    # Worker can be cleanly restarted after stop_worker()
+    cam2 = _ScriptedCamera(delay_s=0.01)
+    detector2 = _NoopPoseDetector()
+    worker._camera_factory = lambda idx: cam2
+    worker._pose_detector_factory = lambda path: detector2
+    worker.start()
+    qtbot.waitUntil(lambda: cam2.opened is True, timeout=4000)
+    worker.stop_worker()
+    assert cam2.released is True
+    assert detector2.closed is True
