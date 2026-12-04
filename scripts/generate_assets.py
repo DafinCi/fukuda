@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
+from array import array
 import base64
 import io
+import json
 import math
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import wave
 
@@ -28,11 +33,13 @@ POSE_LANDMARKER_URL = (
 _MIN_MODEL_SIZE_BYTES = 1_000_000
 _SAMPLE_RATE_HZ = 22050
 _NO_INDONESIAN_VOICE_EXIT = 3
+_EDGE_TTS_VOICE_ID = "id-ID-GadisNeural"
+_MIN_SPEECH_DURATION_S = 1.5
 
 CUE_PHRASES_ID: dict[str, str] = {
     "kalibrasi": "Berdiri tegak, luruskan tangan ke depan, tahan tiga detik.",
     "mulai": "Tutup mata. Tiga, dua, satu, mulai!",
-    "setengah": "Setengah jalan, dua puluh lima langkah.",
+    "setengah": "Setengah target langkah tercapai.",
     "selesai": "Selesai! Berhenti dan buka mata.",
 }
 
@@ -111,6 +118,38 @@ def _generate_chime_cues(audio_dir: Path) -> None:
         _write_pcm_wav(audio_dir / f"{name}.wav", samples)
 
 
+def _wav_stats(path: Path) -> tuple[int, float, int, float] | None:
+    """Return ``(sample_rate, duration_s, peak, rms)`` for a valid non-silent mono 16-bit PCM WAV."""
+    if not path.exists() or not path.is_file() or path.stat().st_size == 0:
+        return None
+    try:
+        with wave.open(str(path), "rb") as wf:
+            channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            nframes = wf.getnframes()
+            if channels != 1 or sampwidth != 2 or framerate <= 0 or nframes <= 0:
+                return None
+            raw = wf.readframes(nframes)
+    except Exception:
+        return None
+
+    samples = array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return None
+
+    peak = max(abs(s) for s in samples)
+    if peak <= 0:
+        return None
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    rms = math.sqrt(mean_sq)
+    duration_s = len(samples) / float(framerate)
+    return framerate, duration_s, peak, rms
+
+
 def _is_valid_wav(path: Path) -> bool:
     if not path.exists() or not path.is_file() or path.stat().st_size == 0:
         return False
@@ -119,6 +158,76 @@ def _is_valid_wav(path: Path) -> bool:
             return wf.getnframes() > 0 and wf.getsampwidth() in (1, 2, 4)
     except Exception:
         return False
+
+
+def _is_valid_speech_wav(path: Path) -> bool:
+    stats = _wav_stats(path)
+    if stats is None:
+        return False
+    _, duration_s, _, rms = stats
+    return duration_s >= _MIN_SPEECH_DURATION_S and rms > 50.0
+
+
+def _try_windows_winrt_indonesian(audio_dir: Path) -> bool:
+    """Try Windows OneCore / WinRT SpeechSynthesizer with an Indonesian (id*) voice."""
+    if sys.platform != "win32":
+        return False
+
+    ps_lines = [
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime",
+        "$null = [Windows.Media.SpeechSynthesis.SpeechSynthesizer, Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime]",
+        "$null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]",
+        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {",
+        "  $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'",
+        "})[0]",
+        "function Await-WinRtOp($op, $resultType) {",
+        "  $task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))",
+        "  $task.Wait()",
+        "  return $task.Result",
+        "}",
+        "$synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer",
+        "try {",
+        "  $voice = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices | Where-Object {",
+        "    $_.Language -like 'id*'",
+        "  } | Select-Object -First 1",
+        f"  if ($null -eq $voice) {{ exit {_NO_INDONESIAN_VOICE_EXIT} }}",
+        "  $synth.Voice = $voice",
+    ]
+    for name, phrase in CUE_PHRASES_ID.items():
+        wav_path = str((audio_dir / f"{name}.wav").resolve()).replace("'", "''")
+        safe_phrase = phrase.replace("'", "''")
+        ps_lines.extend([
+            f"  $stream = Await-WinRtOp ($synth.SynthesizeTextToStreamAsync('{safe_phrase}')) ([Windows.Media.SpeechSynthesis.SpeechSynthesisStream])",
+            "  $size = [uint32]$stream.Size",
+            "  $reader = New-Object Windows.Storage.Streams.DataReader($stream.GetInputStreamAt(0))",
+            "  $null = Await-WinRtOp ($reader.LoadAsync($size)) ([uint32])",
+            "  $bytes = New-Object byte[] $size",
+            "  $reader.ReadBytes($bytes)",
+            f"  [System.IO.File]::WriteAllBytes('{wav_path}', $bytes)",
+            "  $reader.Dispose()",
+            "  $stream.Dispose()",
+        ])
+    ps_lines.extend([
+        "} finally {",
+        "  $synth.Dispose()",
+        "}",
+    ])
+    encoded = base64.b64encode("\n".join(ps_lines).encode("utf-16-le")).decode("ascii")
+
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:
+        return False
+
+    if proc.returncode != 0:
+        return False
+
+    return all(_is_valid_speech_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID)
 
 
 def _try_windows_sapi_indonesian(audio_dir: Path) -> bool:
@@ -163,14 +272,147 @@ def _try_windows_sapi_indonesian(audio_dir: Path) -> bool:
     if proc.returncode != 0:
         return False
 
-    return all(_is_valid_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID)
+    return all(_is_valid_speech_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID)
 
 
-def generate_audio_cues(audio_dir: Path) -> str:
-    """Generate all 4 offline cue WAVs, preferring Indonesian SAPI with chime fallback."""
+_AV_MP3_TO_WAV_SCRIPT = """
+import json
+import sys
+import wave
+
+import av
+
+for mp3_path, wav_path, sample_rate in json.loads(sys.argv[1]):
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=int(sample_rate))
+    pcm = bytearray()
+    with av.open(mp3_path) as container:
+        for frame in container.decode(audio=0):
+            for resampled in resampler.resample(frame):
+                nbytes = resampled.samples * 2
+                pcm.extend(bytes(resampled.planes[0])[:nbytes])
+        for resampled in resampler.resample(None):
+            nbytes = resampled.samples * 2
+            pcm.extend(bytes(resampled.planes[0])[:nbytes])
+    with wave.open(wav_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(bytes(pcm))
+"""
+
+
+def _decode_mp3_pairs_to_wav(
+    pairs: list[tuple[str, str, int]],
+    uvx_exe: str | None,
+) -> bool:
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if ffmpeg_exe is not None:
+        try:
+            for mp3_path, wav_path, sample_rate in pairs:
+                proc = subprocess.run(
+                    [
+                        ffmpeg_exe,
+                        "-y",
+                        "-i",
+                        mp3_path,
+                        "-ac",
+                        "1",
+                        "-ar",
+                        str(sample_rate),
+                        "-sample_fmt",
+                        "s16",
+                        wav_path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                if proc.returncode != 0:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    if uvx_exe is None:
+        return False
+
+    try:
+        proc = subprocess.run(
+            [uvx_exe, "--from", "av", "python", "-", json.dumps(pairs)],
+            input=_AV_MP3_TO_WAV_SCRIPT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _try_edge_tts_indonesian(audio_dir: Path) -> bool:
+    """Synthesize spoken Indonesian neural cues via uvx edge-tts and decode to 16-bit mono PCM WAV."""
+    uvx_exe = shutil.which("uvx")
+    if uvx_exe is None:
+        return False
+
+    with tempfile.TemporaryDirectory(prefix="fukuda_tts_") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        pairs: list[tuple[str, str, int]] = []
+        for name, phrase in CUE_PHRASES_ID.items():
+            mp3_path = tmp_dir / f"{name}.mp3"
+            wav_tmp = tmp_dir / f"{name}.wav"
+            try:
+                proc = subprocess.run(
+                    [
+                        uvx_exe,
+                        "--from",
+                        "edge-tts",
+                        "edge-tts",
+                        "--voice",
+                        _EDGE_TTS_VOICE_ID,
+                        "--text",
+                        phrase,
+                        "--write-media",
+                        str(mp3_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+            except Exception:
+                return False
+            if proc.returncode != 0 or not mp3_path.exists() or mp3_path.stat().st_size == 0:
+                return False
+            pairs.append((str(mp3_path), str(wav_tmp), _SAMPLE_RATE_HZ))
+
+        if not _decode_mp3_pairs_to_wav(pairs, uvx_exe):
+            return False
+
+        for name in CUE_PHRASES_ID:
+            if not _is_valid_speech_wav(tmp_dir / f"{name}.wav"):
+                return False
+
+        for name in CUE_PHRASES_ID:
+            src = tmp_dir / f"{name}.wav"
+            dest = audio_dir / f"{name}.wav"
+            staged = audio_dir / f".{name}.wav.tmp"
+            shutil.copyfile(src, staged)
+            staged.replace(dest)
+
+    return all(_is_valid_speech_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID)
+
+
+def generate_audio_cues(audio_dir: Path, *, force: bool = False) -> str:
+    """Generate all 4 offline cue WAVs, preferring spoken Indonesian TTS over chime fallback."""
     audio_dir.mkdir(parents=True, exist_ok=True)
+    if _try_windows_winrt_indonesian(audio_dir):
+        return "winrt_id"
     if _try_windows_sapi_indonesian(audio_dir):
         return "sapi_id"
+    if _try_edge_tts_indonesian(audio_dir):
+        return "edge_tts_id"
+    if not force and all(_is_valid_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID):
+        return "existing"
     _generate_chime_cues(audio_dir)
     return "chime"
 
@@ -333,14 +575,31 @@ def ensure_pose_landmarker_model(
     return True
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Generate all offline assets required by Fukuda Stepping Test."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--force-audio",
+        action="store_true",
+        help="Force regenerating audio cue WAV files even if valid WAVs already exist.",
+    )
+    args = parser.parse_args(argv)
+
     cfg = load_config(REPO_ROOT)
-    audio_mode = generate_audio_cues(cfg.audio_dir)
+    audio_mode = generate_audio_cues(cfg.audio_dir, force=args.force_audio)
     pdf_path = generate_aruco_pdf(cfg.assets_dir / "aruco_marker_14cm.pdf")
     downloaded = ensure_pose_landmarker_model(cfg.model_path)
 
     print(f"Audio cues generated ({audio_mode}): {cfg.audio_dir}")
+    for name in CUE_PHRASES_ID:
+        wav_path = cfg.audio_dir / f"{name}.wav"
+        stats = _wav_stats(wav_path)
+        if stats is not None:
+            rate, dur_s, peak, rms = stats
+            print(
+                f"  - {wav_path.name}: {wav_path.stat().st_size} bytes, "
+                f"{rate} Hz mono 16-bit PCM, {dur_s:.2f}s (peak={peak}, rms={rms:.1f})"
+            )
     print(f"ArUco PDF generated: {pdf_path} ({pdf_path.stat().st_size} bytes)")
     model_status = "downloaded" if downloaded else "already present"
     print(f"Pose model ({model_status}): {cfg.model_path} ({cfg.model_path.stat().st_size} bytes)")
