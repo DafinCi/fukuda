@@ -184,9 +184,16 @@ def test_bundled_offline_assets_exist_and_are_valid_wavs(qtbot):
         wav_path = cfg.audio_dir / f"{name}.wav"
         assert wav_path.exists()
         with wave.open(str(wav_path), "rb") as w:
-            assert w.getnframes() > 0
+            frames = w.getnframes()
+            rate = w.getframerate()
+            assert frames > 0
+            assert rate in (22050, 24000)
             assert w.getsampwidth() == 2
             assert w.getnchannels() == 1
+            assert (frames / float(rate)) > 1.5
+            pcm = np.frombuffer(w.readframes(frames), dtype="<i2")
+            rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
+            assert rms > 100.0
 
 
 def test_real_offline_pose_detector_smoke_with_bundled_model():
@@ -235,6 +242,68 @@ def test_vision_worker_handles_mid_test_camera_disconnect(qtbot):
     worker.stop_worker()
     assert fake_cam.released is True
     assert fake_detector.closed is True
+    assert "kamera" in errors[0].lower()
+
+
+def test_vision_worker_handles_mid_test_camera_disconnect_during_running_state(qtbot):
+    class _DisconnectOnFlagCamera:
+        def __init__(self) -> None:
+            self.fail_now = False
+            self.released = False
+            self._frame = np.full((240, 320, 3), 140, dtype=np.uint8)
+
+        def open(self) -> bool:
+            return True
+
+        def read(self):
+            time.sleep(0.01)
+            if self.fail_now:
+                return False, None
+            return True, self._frame
+
+        def release(self) -> None:
+            self.released = True
+
+    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cam = _DisconnectOnFlagCamera()
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+        max_consecutive_failures=4,
+    )
+
+    prechecks = []
+    metrics = []
+    events = []
+    errors = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.live_metrics_updated.connect(metrics.append)
+    worker.session_event.connect(events.append)
+    worker.error_occurred.connect(errors.append)
+
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(lambda: len(prechecks) > 0 and prechecks[-1].ready is True, timeout=4000)
+    worker.start_calibration()
+    qtbot.waitUntil(
+        lambda: "calibration_done" in events and any(m.state == "RUNNING" for m in metrics),
+        timeout=4000,
+    )
+
+    cam.fail_now = True
+    qtbot.waitUntil(lambda: len(errors) > 0, timeout=4000)
+    worker.stop_worker()
+
+    assert cam.released is True
+    assert detector.closed is True
     assert "kamera" in errors[0].lower()
 
 

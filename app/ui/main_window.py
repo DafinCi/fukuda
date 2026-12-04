@@ -292,6 +292,7 @@ class MainWindow(QMainWindow):
         """Navigate to Screen 1 (Participant registration/lookup)."""
         if self._test_locked:
             return
+        self._stop_worker_if_running()
         self.stacked_widget.setCurrentWidget(self.participant_screen)
         self.participant_screen.refresh_session_badge()
         self._update_nav_state()
@@ -398,8 +399,6 @@ class MainWindow(QMainWindow):
             self.mute_button.setChecked(dialog.mute_checkbox.isChecked())
 
     def _on_nav_test_clicked(self) -> None:
-        if self.stacked_widget.currentWidget() is self.test_screen:
-            return
         self._update_nav_state()
 
     def _on_nav_review_clicked(self) -> None:
@@ -431,8 +430,18 @@ class MainWindow(QMainWindow):
         mirror: bool,
         sensor_mode: str,
     ) -> None:
-        if self.worker is not None:
-            self.worker.configure(camera_index, rotation_deg, mirror, sensor_mode)
+        if self.worker is None:
+            return
+        if (
+            self.stacked_widget.currentWidget() is self.prep_screen
+            and self._start_camera
+            and not self.worker.isRunning()
+        ):
+            self.error_banner.hide()
+            if self.active_participant is not None:
+                self._sync_worker_precheck(ensure_running=True)
+                return
+        self.worker.configure(camera_index, rotation_deg, mirror, sensor_mode)
 
     def _on_frame_ready(self, image: QImage) -> None:
         current = self.stacked_widget.currentWidget()
@@ -493,8 +502,10 @@ class MainWindow(QMainWindow):
     def _on_worker_error(self, message: str) -> None:
         self.audio_player.stop_all()
         self._test_locked = False
+        self.prep_screen.reset_precheck()
+        self.prep_screen.video_canvas.clear()
+        self.test_screen.video_canvas.clear()
         if self.stacked_widget.currentWidget() is self.test_screen:
-            self.prep_screen.reset_precheck()
             self.stacked_widget.setCurrentWidget(self.prep_screen)
         self._update_nav_state()
         self.error_banner.show_message(message)

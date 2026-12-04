@@ -7,12 +7,16 @@ from app.models.domain import CalibrationBaseline, Landmark2D, PoseFrame
 _ANKLE_MIN_VISIBILITY = 0.45
 _KNEE_MIN_VISIBILITY = 0.45
 _HIP_MIN_VISIBILITY = 0.45
+_SHOULDER_MIN_VISIBILITY = 0.45
 
 _ANKLE_UP_THRESH = 0.12
 _ANKLE_DOWN_THRESH = 0.05
 
 _KNEE_UP_THRESH = 0.15
 _KNEE_DOWN_THRESH = 0.06
+
+_MIN_SCALE_FACTOR = 0.5
+_MAX_SCALE_FACTOR = 2.0
 
 _SAME_FOOT_RECOVERY_TIMEOUT_S = 1.2
 _TIME_EPSILON_S = 1e-9
@@ -76,15 +80,26 @@ class StepCounter:
         if hips is None:
             return self._step_count
         left_hip, right_hip = hips
+        scale_factor = _compute_scale_factor(
+            pose, left_hip, right_hip, frame_height, self._baseline.torso_px
+        )
 
         ankles = _extract_pair(pose, "left_ankle", "right_ankle", _ANKLE_MIN_VISIBILITY)
         if ankles is not None:
             left_ankle, right_ankle = ankles
             left_lift = _normalized_lift(
-                left_hip, left_ankle, frame_height, self._baseline.leg_length_px
+                left_hip,
+                left_ankle,
+                frame_height,
+                self._baseline.leg_length_px,
+                scale_factor=scale_factor,
             )
             right_lift = _normalized_lift(
-                right_hip, right_ankle, frame_height, self._baseline.leg_length_px
+                right_hip,
+                right_ankle,
+                frame_height,
+                self._baseline.leg_length_px,
+                scale_factor=scale_factor,
             )
             self._apply_lift_update(
                 left_lift,
@@ -100,10 +115,18 @@ class StepCounter:
             self._used_knee_fallback = True
             left_knee, right_knee = knees
             left_lift = _normalized_lift(
-                left_hip, left_knee, frame_height, self._baseline.thigh_length_px
+                left_hip,
+                left_knee,
+                frame_height,
+                self._baseline.thigh_length_px,
+                scale_factor=scale_factor,
             )
             right_lift = _normalized_lift(
-                right_hip, right_knee, frame_height, self._baseline.thigh_length_px
+                right_hip,
+                right_knee,
+                frame_height,
+                self._baseline.thigh_length_px,
+                scale_factor=scale_factor,
             )
             self._apply_lift_update(
                 left_lift,
@@ -181,11 +204,39 @@ def _extract_pair(
     return left_lm, right_lm
 
 
+def _compute_scale_factor(
+    pose: PoseFrame,
+    left_hip: Landmark2D,
+    right_hip: Landmark2D,
+    frame_height: float,
+    baseline_torso_px: float,
+) -> float:
+    if not math.isfinite(baseline_torso_px) or baseline_torso_px <= 0.0:
+        return 1.0
+    shoulders = _extract_pair(
+        pose, "left_shoulder", "right_shoulder", _SHOULDER_MIN_VISIBILITY
+    )
+    if shoulders is None:
+        return 1.0
+    left_shoulder, right_shoulder = shoulders
+    mid_shoulder_y = 0.5 * (left_shoulder.y + right_shoulder.y)
+    mid_hip_y = 0.5 * (left_hip.y + right_hip.y)
+    current_torso_px = (mid_hip_y - mid_shoulder_y) * frame_height
+    if not math.isfinite(current_torso_px) or current_torso_px <= 0.0:
+        return 1.0
+    raw_scale = current_torso_px / baseline_torso_px
+    return max(_MIN_SCALE_FACTOR, min(_MAX_SCALE_FACTOR, raw_scale))
+
+
 def _normalized_lift(
     hip: Landmark2D,
     distal: Landmark2D,
     frame_height: float,
     baseline_length_px: float,
+    scale_factor: float = 1.0,
 ) -> float:
+    scaled_baseline_px = baseline_length_px * scale_factor
+    if not math.isfinite(scaled_baseline_px) or scaled_baseline_px <= 0.0:
+        return float("nan")
     current_px = (distal.y - hip.y) * frame_height
-    return (baseline_length_px - current_px) / baseline_length_px
+    return (scaled_baseline_px - current_px) / scaled_baseline_px

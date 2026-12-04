@@ -329,7 +329,7 @@ class HistoryScreen(QWidget):
         output_path: Path | None,
     ) -> Path | None:
         if not self._sessions and output_path is None:
-            self.show_status("Belum ada data sesi yang dapat diekspor.")
+            self.show_status("Belum ada data sesi yang dapat diekspor.", is_error=True)
             return None
 
         target = output_path

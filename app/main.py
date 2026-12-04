@@ -10,7 +10,7 @@ _ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(_ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(_ROOT_DIR))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config import load_config
 from app.data.database import Database
@@ -45,36 +45,62 @@ def _run_event_loop(qapp: QApplication) -> int:
     return int(qapp.exec())
 
 
+def _show_startup_error(log_path: Path, exc: Exception) -> None:
+    """Display a fatal startup error dialog in Indonesian pointing to data\\logs\\app.log."""
+    QMessageBox.critical(
+        None,
+        "Gagal Memulai Fukuda Stepping Test",
+        (
+            "Aplikasi gagal dimulai.\n\n"
+            f"Detail kesalahan: {exc}\n\n"
+            "Jika folder aplikasi berada di lokasi hanya-baca (seperti Program Files), "
+            "pindahkan folder aplikasi ke Desktop atau Documents lalu coba lagi.\n\n"
+            f"Log teknis tersimpan di: data\\logs\\app.log\n({log_path})"
+        ),
+    )
+
+
 def main(*, start_camera: bool = True, show_window: bool = True) -> int:
     """Initialize config, logging, SQLite, and run the PySide6 MainWindow."""
-    config = load_config()
-    config.ensure_data_dirs()
-    logger = configure_logging(config.logs_dir)
-    logger.info("Memulai aplikasi Fukuda Stepping Test.")
+    qapp = QApplication.instance()
+    if qapp is None:
+        qapp = QApplication(sys.argv)
 
+    log_path = _ROOT_DIR / "data" / "logs" / "app.log"
+    logger: logging.Logger | None = None
+    db: Database | None = None
     original_excepthook = sys.excepthook
 
-    def _log_unhandled_exception(
-        exc_type: type[BaseException],
-        exc_value: BaseException,
-        exc_tb: TracebackType | None,
-    ) -> None:
-        logger.critical(
-            "Kesalahan tidak tertangani:",
-            exc_info=(exc_type, exc_value, exc_tb),
-        )
-        original_excepthook(exc_type, exc_value, exc_tb)
-
-    sys.excepthook = _log_unhandled_exception
-
-    db = Database(config.db_path)
-    db.initialize()
     try:
-        qapp = QApplication.instance()
-        if qapp is None:
-            qapp = QApplication(sys.argv)
+        try:
+            config = load_config()
+            log_path = config.logs_dir / "app.log"
+            config.ensure_data_dirs()
+            logger = configure_logging(config.logs_dir)
+            logger.info("Memulai aplikasi Fukuda Stepping Test.")
 
-        window = MainWindow(config=config, db=db, start_camera=start_camera)
+            def _log_unhandled_exception(
+                exc_type: type[BaseException],
+                exc_value: BaseException,
+                exc_tb: TracebackType | None,
+            ) -> None:
+                logger.critical(
+                    "Kesalahan tidak tertangani:",
+                    exc_info=(exc_type, exc_value, exc_tb),
+                )
+                original_excepthook(exc_type, exc_value, exc_tb)
+
+            sys.excepthook = _log_unhandled_exception
+
+            db = Database(config.db_path)
+            db.initialize()
+            window = MainWindow(config=config, db=db, start_camera=start_camera)
+        except Exception as exc:
+            if logger is not None:
+                logger.exception("Gagal memulai aplikasi Fukuda Stepping Test:")
+            _show_startup_error(log_path, exc)
+            return 1
+
         if show_window:
             window.show()
         exit_code = _run_event_loop(qapp)
@@ -82,13 +108,15 @@ def main(*, start_camera: bool = True, show_window: bool = True) -> int:
         return exit_code
     finally:
         sys.excepthook = original_excepthook
-        db.close()
-        for handler in list(logger.handlers):
-            logger.removeHandler(handler)
-            try:
-                handler.close()
-            except Exception:
-                pass
+        if db is not None:
+            db.close()
+        if logger is not None:
+            for handler in list(logger.handlers):
+                logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":

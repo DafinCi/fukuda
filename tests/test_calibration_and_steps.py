@@ -6,7 +6,7 @@ import pytest
 
 from app.core.calibration import CalibrationEngine
 from app.core.step_counter import StepCounter
-from app.models.domain import Landmark2D, OrientationSample, PoseFrame
+from app.models.domain import CalibrationBaseline, Landmark2D, OrientationSample, PoseFrame
 
 
 def _standing_pose(
@@ -209,3 +209,123 @@ def test_step_counter_hysteresis_min_interval_and_same_foot_occlusion_recovery()
     cropped_pose.landmarks["left_ankle"] = Landmark2D(0.56, 1.05, 0.0, 0.95)
     assert counter.update(cropped_pose, 3.8) == 4
     assert counter.used_knee_fallback is True
+
+
+def _centered_scaled_pose(
+    t: float,
+    *,
+    scale: float = 1.0,
+    left_lift: float = 0.0,
+    right_lift: float = 0.0,
+    ankle_vis: float = 0.95,
+    shoulder_vis: float = 0.95,
+    hip_x: float = 0.5,
+) -> PoseFrame:
+    """Pose centered at mid-hip y=0.50 so scaling up to 1.30x keeps all landmarks in [0, 1]."""
+    head_y = 0.50 - 0.35 * scale
+    shoulder_y = 0.50 - 0.23 * scale
+    hip_y = 0.50
+    knee_y = 0.50 + 0.18 * scale
+    ankle_y = 0.50 + 0.35 * scale
+    lm = {
+        "nose": Landmark2D(hip_x, head_y, 0.0, 0.95),
+        "left_ear": Landmark2D(hip_x + 0.03, head_y, 0.0, 0.95),
+        "right_ear": Landmark2D(hip_x - 0.03, head_y, 0.0, 0.95),
+        "left_shoulder": Landmark2D(hip_x + 0.08, shoulder_y, 0.0, shoulder_vis),
+        "right_shoulder": Landmark2D(hip_x - 0.08, shoulder_y, 0.0, shoulder_vis),
+        "left_hip": Landmark2D(hip_x + 0.06, hip_y, 0.0, 0.95),
+        "right_hip": Landmark2D(hip_x - 0.06, hip_y, 0.0, 0.95),
+        "left_knee": Landmark2D(hip_x + 0.06, knee_y - left_lift * 0.8, 0.0, 0.95),
+        "right_knee": Landmark2D(hip_x - 0.06, knee_y - right_lift * 0.8, 0.0, 0.95),
+        "left_ankle": Landmark2D(hip_x + 0.06, ankle_y - left_lift, 0.0, ankle_vis),
+        "right_ankle": Landmark2D(hip_x - 0.06, ankle_y - right_lift, 0.0, ankle_vis),
+    }
+    return PoseFrame(timestamp_s=t, landmarks=lm, frame_width=640, frame_height=480)
+
+
+def test_step_counter_compensates_forward_and_backward_drift_perspective_scale():
+    cal = CalibrationEngine(participant_height_cm=170.0, duration_s=1.0)
+    cal.start(0.0)
+    for i in range(11):
+        cal.add_sample(_centered_scaled_pose(i * 0.1, scale=1.0), None, i * 0.1)
+    baseline = cal.finalize()
+
+    # 1. Forward drift (scale growing 1.0 -> 1.30x) across 50 steps with ankles visible
+    ankle_counter = StepCounter(baseline, min_interval_s=0.25)
+    t = 1.0
+    for step_idx in range(50):
+        scale = 1.0 + 0.30 * (step_idx / 49.0)
+        is_left = step_idx % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            ankle_counter.update(
+                _centered_scaled_pose(
+                    t,
+                    scale=scale,
+                    left_lift=lift if is_left else 0.0,
+                    right_lift=0.0 if is_left else lift,
+                    ankle_vis=0.95,
+                ),
+                t,
+            )
+            t += 0.15
+    assert ankle_counter.step_count == 50
+    assert ankle_counter.used_knee_fallback is False
+
+    # 2. Forward drift (scale growing 1.0 -> 1.30x) across 50 steps with cropped-body knee fallback
+    knee_counter = StepCounter(baseline, min_interval_s=0.25)
+    t = 1.0
+    for step_idx in range(50):
+        scale = 1.0 + 0.30 * (step_idx / 49.0)
+        is_left = step_idx % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            knee_counter.update(
+                _centered_scaled_pose(
+                    t,
+                    scale=scale,
+                    left_lift=lift if is_left else 0.0,
+                    right_lift=0.0 if is_left else lift,
+                    ankle_vis=0.05,
+                ),
+                t,
+            )
+            t += 0.15
+    assert knee_counter.step_count == 50
+    assert knee_counter.used_knee_fallback is True
+
+    # 3. Backward drift (scale shrinking 1.0 -> 0.85x) while standing still -> 0 false steps
+    still_counter = StepCounter(baseline, min_interval_s=0.25)
+    t = 1.0
+    for i in range(30):
+        scale = 1.0 - 0.15 * (i / 29.0)
+        still_counter.update(_centered_scaled_pose(t, scale=scale, ankle_vis=0.95), t)
+        t += 0.15
+    assert still_counter.step_count == 0
+    for i in range(30):
+        scale = 1.0 - 0.15 * (i / 29.0)
+        still_counter.update(_centered_scaled_pose(t, scale=scale, ankle_vis=0.05), t)
+        t += 0.15
+    assert still_counter.step_count == 0
+
+    # 4. Missing shoulder visibility or torso_px <= 0 defaults scale_factor safely to 1.0
+    zero_torso_base = CalibrationBaseline(
+        participant_height_cm=baseline.participant_height_cm,
+        height_px=baseline.height_px,
+        torso_px=0.0,
+        leg_length_px=baseline.leg_length_px,
+        thigh_length_px=baseline.thigh_length_px,
+        cm_per_px=baseline.cm_per_px,
+        baseline_hip_center_x=baseline.baseline_hip_center_x,
+        baseline_yaw_deg=baseline.baseline_yaw_deg,
+        baseline_tilt_deg=baseline.baseline_tilt_deg,
+        sample_count=baseline.sample_count,
+    )
+    fallback_counter = StepCounter(zero_torso_base, min_interval_s=0.25)
+    assert fallback_counter.update(_centered_scaled_pose(1.0, scale=1.0, left_lift=0.08), 1.0) == 1
+    no_shoulder_counter = StepCounter(baseline, min_interval_s=0.25)
+    assert (
+        no_shoulder_counter.update(
+            _centered_scaled_pose(1.0, scale=1.0, shoulder_vis=0.1, right_lift=0.08),
+            1.0,
+        )
+        == 1
+    )

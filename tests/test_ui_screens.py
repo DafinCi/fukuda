@@ -630,3 +630,178 @@ def test_refresh_cameras_stops_running_worker_before_probing_and_restarts_after(
     assert workers[0].isRunning() is True
     win.close()
 
+
+def test_prep_screen_worker_error_resets_precheck_and_camera_switch_restarts_worker(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    def make_worker(c):
+        w = _FakeVisionWorker(c)
+        workers.append(w)
+        return w
+
+    cameras = [
+        SimpleNamespace(index=0, name="Webcam Laptop (DSHOW)"),
+        SimpleNamespace(index=1, name="iPhone DroidCam (DSHOW)"),
+    ]
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=make_worker,
+        camera_lister=lambda: cameras,
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220888")
+    win.participant_screen.name_input.setText("Budi")
+    win.participant_screen.height_input.setText("170")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert worker.isRunning() is True
+    assert worker.started_count == 1
+
+    # Seed live video frame and green precheck readiness on PrepScreen
+    worker.frame_ready.emit(QImage(320, 180, QImage.Format_RGB888))
+    win.test_screen.video_canvas.set_frame(QImage(320, 180, QImage.Format_RGB888))
+    worker.precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=True,
+            centered=True,
+            scale_ok=True,
+            lighting_ok=True,
+            aruco_visible=None,
+            ready=True,
+            messages=("Siap kalibrasi.",),
+        )
+    )
+    assert win.prep_screen.start_calibration_button.isEnabled() is True
+    assert win.prep_screen.body_status_pill.property("statusVariant") == "ok"
+    assert win.prep_screen.video_canvas._pixmap is not None
+    assert win.test_screen.video_canvas._pixmap is not None
+
+    # Worker fails on camera 0 while still on PrepScreen
+    worker.running = False
+    worker.error_occurred.emit("Kamera indeks 0 tidak dapat dibuka.")
+
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert win.error_banner.isHidden() is False
+    assert win.prep_screen.start_calibration_button.isEnabled() is False
+    assert win.prep_screen.body_status_pill.property("statusVariant") == "neutral"
+    assert "menunggu" in win.prep_screen.body_status_pill.text().lower()
+    assert win.prep_screen.video_canvas._pixmap is None
+    assert win.test_screen.video_canvas._pixmap is None
+
+    # Switching camera index to 1 automatically clears error banner and restarts worker
+    win.prep_screen.camera_combo.setCurrentIndex(1)
+    assert win.error_banner.isHidden() is True
+    assert worker.isRunning() is True
+    assert worker.started_count == 2
+    assert worker.configured_calls[-1][0] == 1
+    assert worker.precheck_calls[-1] == (170.0, "camera_pose", win.target_steps)
+    win.close()
+
+
+def test_mainwindow_polish_nav_tab_worker_stop_empty_export_and_startup_error(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    import app.main as app_main
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    def make_worker(c):
+        w = _FakeVisionWorker(c)
+        workers.append(w)
+        return w
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=make_worker,
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220901")
+    win.participant_screen.name_input.setText("Dian")
+    win.participant_screen.height_input.setText("166")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    assert worker.isRunning() is True
+
+    # Returning to ParticipantScreen stops running VisionWorker
+    win.show_participant()
+    assert win.stacked_widget.currentWidget() is win.participant_screen
+    assert worker.isRunning() is False
+    stop_count_before = worker.stop_calls
+
+    # Enter TestScreen and click active "3. Tes FST" tab -> stays checked
+    win.show_prep()
+    assert worker.isRunning() is True
+    win.prep_screen.override_checkbox.setChecked(True)
+    win.prep_screen.start_calibration_button.click()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    assert win.nav_test_btn.isChecked() is True
+    win.nav_test_btn.click()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    assert win.nav_test_btn.isChecked() is True
+
+    # Cancel back to PrepScreen, then return to ParticipantScreen again
+    win.test_screen.cancel_button.click()
+    win.show_participant()
+    assert worker.isRunning() is False
+    assert worker.stop_calls > stop_count_before
+
+    # Empty HistoryScreen export shows error banner variant (not green success)
+    win.show_history()
+    assert win.history_screen.export_csv() is None
+    assert win.history_screen.status_banner.isHidden() is False
+    assert win.history_screen.status_banner.property("statusVariant") == "error"
+    assert win.history_screen.export_xlsx() is None
+    assert win.history_screen.status_banner.property("statusVariant") == "error"
+    win.close()
+
+    # app.main startup error logs to app.log and shows Indonesian QMessageBox.critical
+    ro_cfg = load_config(base_dir=tmp_path / "ro_app")
+    alerts: list[tuple[str, str]] = []
+    monkeypatch.setattr(app_main, "load_config", lambda: ro_cfg)
+    monkeypatch.setattr(
+        app_main.Database,
+        "initialize",
+        lambda _self: (_ for _ in ()).throw(PermissionError("directory is read-only")),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "critical",
+        lambda _parent, title, text: alerts.append((title, text)) or QMessageBox.StandardButton.Ok,
+    )
+    assert app_main.main(start_camera=False, show_window=False) == 1
+    assert len(alerts) == 1
+    assert "data\\logs\\app.log" in alerts[0][1]
+    assert "gagal" in alerts[0][0].lower()
+    log_file = ro_cfg.logs_dir / "app.log"
+    assert log_file.exists()
+    assert "PermissionError" in log_file.read_text(encoding="utf-8")
+
+    # Even if ensure_data_dirs fails on read-only media, QMessageBox.critical still fires
+    alerts.clear()
+    ro_cfg2 = load_config(base_dir=tmp_path / "ro_app_2")
+    monkeypatch.setattr(app_main, "load_config", lambda: ro_cfg2)
+    monkeypatch.setattr(
+        type(ro_cfg2),
+        "ensure_data_dirs",
+        lambda _self: (_ for _ in ()).throw(PermissionError("cannot create data dir")),
+    )
+    assert app_main.main(start_camera=False, show_window=False) == 1
+    assert len(alerts) == 1
+    assert "data\\logs\\app.log" in alerts[0][1]
+
