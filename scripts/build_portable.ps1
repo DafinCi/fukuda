@@ -53,15 +53,35 @@ function Test-IsCachePath {
             $FullPath.IndexOf("/__pycache__/", [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
 }
 
+function Invoke-UvPythonFind {
+    param([string[]]$ExtraArgs = @())
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & uv python find --directory $env:TEMP --no-project --resolve-links @ExtraArgs "3.12" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            return $null
+        }
+        $text = ($out | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            return $null
+        }
+        return ($text -split "`r?`n" | Select-Object -Last 1).Trim()
+    }
+    finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
+
 function Resolve-StandalonePython312 {
     $candidates = @()
-    $managedOut = & uv python find --directory $env:TEMP --no-project --managed-python --resolve-links 3.12 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($managedOut | Out-String))) {
-        $candidates += ($managedOut | Select-Object -Last 1).Trim()
+    $managedExe = Invoke-UvPythonFind -ExtraArgs @("--managed-python")
+    if ($null -ne $managedExe) {
+        $candidates += $managedExe
     }
-    $fallbackOut = & uv python find --directory $env:TEMP --no-project --resolve-links 3.12 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($fallbackOut | Out-String))) {
-        $candidates += ($fallbackOut | Select-Object -Last 1).Trim()
+    $fallbackExe = Invoke-UvPythonFind
+    if ($null -ne $fallbackExe) {
+        $candidates += $fallbackExe
     }
 
     foreach ($exe in $candidates) {
@@ -306,17 +326,19 @@ pause
     return (Get-Item -LiteralPath $FullZipPath).Length
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $AppDir "main.py"))) {
-    throw "Cannot locate '$AppDir\main.py'."
-}
-[void][System.IO.Directory]::CreateDirectory($DistDir)
+if ($MyInvocation.InvocationName -ne '.') {
+    if (-not (Test-Path -LiteralPath (Join-Path $AppDir "main.py"))) {
+        throw "Cannot locate '$AppDir\main.py'."
+    }
+    [void][System.IO.Directory]::CreateDirectory($DistDir)
 
-if (-not $PatchOnly) {
-    $fullSize = Build-FullBundle
-    $fullSizeMb = [math]::Round($fullSize / 1MB, 2)
-    Write-Host "Built Full archive : $FullZipPath ($fullSize bytes / $fullSizeMb MB)"
-}
+    if (-not $PatchOnly) {
+        $fullSize = Build-FullBundle
+        $fullSizeMb = [math]::Round($fullSize / 1MB, 2)
+        Write-Host "Built Full archive : $FullZipPath ($fullSize bytes / $fullSizeMb MB)"
+    }
 
-$patchSize = Build-PatchArchive -WithAssets:$IncludeAssets
-$patchSizeKb = [math]::Round($patchSize / 1KB, 2)
-Write-Host "Built Patch archive: $PatchZipPath ($patchSize bytes / $patchSizeKb KB)"
+    $patchSize = Build-PatchArchive -WithAssets:$IncludeAssets
+    $patchSizeKb = [math]::Round($patchSize / 1KB, 2)
+    Write-Host "Built Patch archive: $PatchZipPath ($patchSize bytes / $patchSizeKb KB)"
+}

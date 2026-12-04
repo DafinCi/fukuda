@@ -141,3 +141,73 @@ def test_patch_extract_preserves_data_and_models_and_launchers_use_relative_path
     assert "Debug_Fukuda_FST.bat" in guide_text
     assert r"data\logs\app.log" in guide_text
     assert r"app\assets\audio\*.wav" in guide_text
+
+
+def test_resolve_standalone_python_falls_back_when_managed_lookup_writes_stderr(
+    tmp_path: Path,
+):
+    fallback_py = tmp_path / "standalone_py312"
+    fallback_py.mkdir()
+    (fallback_py / "python.exe").write_bytes(b"")
+    (fallback_py / "pythonw.exe").write_bytes(b"")
+
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    mock_uv = mock_bin / "uv.cmd"
+    mock_uv.write_text(
+        "@echo off\r\n"
+        "echo %* | findstr /C:\"--managed-python\" >nul\r\n"
+        "if %errorlevel%==0 (\r\n"
+        "  >&2 echo error: No managed Python found for 3.12\r\n"
+        "  exit /b 2\r\n"
+        ")\r\n"
+        f"echo {fallback_py / 'python.exe'}\r\n"
+        "exit /b 0\r\n",
+        encoding="ascii",
+    )
+
+    script_path = ROOT / "scripts" / "build_portable.ps1"
+    env = os.environ.copy()
+    env["PATH"] = f"{mock_bin};{env.get('PATH', '')}"
+
+    res = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            f". '{script_path}'; $resolved = Resolve-StandalonePython312; Write-Output $resolved",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().splitlines()[-1] == str(fallback_py)
+
+    # Also verify custom throw is reached cleanly when both lookups fail with stderr.
+    mock_uv.write_text(
+        "@echo off\r\n"
+        ">&2 echo error: No Python found for 3.12\r\n"
+        "exit /b 2\r\n",
+        encoding="ascii",
+    )
+    res_fail = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            f". '{script_path}'; Resolve-StandalonePython312",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+    assert res_fail.returncode != 0
+    assert "Could not find a standalone relocatable CPython 3.12 installation" in res_fail.stderr
+    assert "NativeCommandError" not in res_fail.stderr
