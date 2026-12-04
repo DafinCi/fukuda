@@ -1,0 +1,540 @@
+"""Tests for the 5-screen PySide6 clinical UI, widgets, MainWindow, and app.main."""
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import openpyxl
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+
+from app.config import load_config
+from app.data.database import Database, ParticipantRepository, SessionRepository
+from app.models.domain import (
+    CLINICAL_DISCLAIMER_ID,
+    LiveMetrics,
+    Participant,
+    PrecheckStatus,
+    TestSummary,
+    TimeseriesPoint,
+)
+from app.ui.main_window import MainWindow, SettingsDialog
+from app.ui.widgets.metrics_chart import MetricsChart
+from app.ui.widgets.video_canvas import VideoCanvas
+
+
+def _dummy_summary(
+    *,
+    target_steps: int = 50,
+    step_count: int = 48,
+    completion_status: str = "manual_stop",
+    clinical_flag: str = "Tidak Lengkap",
+    final_yaw_deg: float = -35.0,
+    rotation_direction: str = "Kiri",
+) -> TestSummary:
+    return TestSummary(
+        sensor_mode="camera_pose",
+        completion_status=completion_status,
+        target_steps=target_steps,
+        step_count=step_count,
+        duration_s=39.0,
+        cadence_spm=73.8,
+        final_yaw_deg=final_yaw_deg,
+        max_abs_yaw_deg=37.0,
+        rotation_direction=rotation_direction,
+        clinical_flag=clinical_flag,
+        mean_tilt_deg=-1.1,
+        mean_abs_tilt_deg=2.0,
+        max_abs_tilt_deg=4.5,
+        sway_range_cm=5.0,
+        sway_rms_cm=1.5,
+        est_lateral_shift_cm=-2.5,
+        est_forward_shift_cm=18.0,
+        quality_notes="",
+        timeseries=(
+            TimeseriesPoint(0.0, 0.0, 0.0, 0.0, 0),
+            TimeseriesPoint(10.0, final_yaw_deg, -1.1, 2.0, step_count),
+        ),
+    )
+
+
+class _FakeVisionWorker(QObject):
+    frame_ready = Signal(QImage)
+    precheck_updated = Signal(object)
+    live_metrics_updated = Signal(object)
+    session_event = Signal(str)
+    summary_ready = Signal(object)
+    error_occurred = Signal(str)
+
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.running = False
+        self.started_count = 0
+        self.stop_calls = 0
+        self.configured_calls: list[tuple[int, int, bool, str]] = []
+        self.precheck_calls: list[tuple[float, str, int | None]] = []
+        self.calibration_calls = 0
+        self.manual_stop_calls = 0
+        self.cancel_calls = 0
+
+    def isRunning(self) -> bool:
+        return self.running
+
+    def start(self) -> None:
+        self.running = True
+        self.started_count += 1
+
+    def configure(
+        self,
+        camera_index: int,
+        rotation_deg: int,
+        mirror: bool,
+        sensor_mode: str,
+    ) -> None:
+        self.configured_calls.append((camera_index, rotation_deg, mirror, sensor_mode))
+
+    def begin_precheck(
+        self,
+        height_cm: float,
+        sensor_mode: str,
+        target_steps: int | None = None,
+    ) -> None:
+        self.precheck_calls.append((height_cm, sensor_mode, target_steps))
+
+    def start_calibration(self) -> None:
+        self.calibration_calls += 1
+
+    def stop_manual(self) -> None:
+        self.manual_stop_calls += 1
+
+    def cancel_test(self) -> None:
+        self.cancel_calls += 1
+
+    def stop_worker(self, timeout_ms: int = 3000) -> None:
+        self.stop_calls += 1
+        self.running = False
+
+
+def test_video_canvas_handles_both_16_9_and_9_16_frames(qtbot):
+    canvas = VideoCanvas()
+    qtbot.addWidget(canvas)
+    canvas.resize(640, 480)
+    canvas.set_frame(QImage(640, 360, QImage.Format_RGB888))
+    assert canvas.last_aspect_ratio > 1.5
+    canvas.set_frame(QImage(360, 640, QImage.Format_RGB888))
+    assert canvas.last_aspect_ratio < 0.7
+
+
+def test_metrics_chart_renders_empty_single_and_multi_point_safely(qtbot):
+    chart = MetricsChart()
+    qtbot.addWidget(chart)
+    chart.resize(520, 260)
+    chart.show()
+    chart.set_timeseries(())
+    chart.repaint()
+    chart.set_timeseries((TimeseriesPoint(0.0, 0.0, 0.0, 0.0, 0),))
+    chart.repaint()
+    chart.set_timeseries(
+        (
+            TimeseriesPoint(0.0, 0.0, 0.0, 0.0, 0),
+            TimeseriesPoint(5.0, -18.5, -1.2, 2.3, 25),
+            TimeseriesPoint(10.0, -34.0, -2.0, -1.8, 50),
+        )
+    )
+    chart.repaint()
+    assert len(chart.points) == 3
+
+
+def test_participant_screen_rejects_invalid_height(qtbot, tmp_path: Path):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    win = MainWindow(cfg, db, start_camera=False)
+    qtbot.addWidget(win)
+    ps = win.participant_screen
+
+    ps.nim_input.setText("220999")
+    ps.name_input.setText("Test")
+    for bad_height in ("", "abc", "30", "49.9", "250.1", "nan"):
+        ps.height_input.setText(bad_height)
+        assert ps.validate_and_save() is False
+        assert ps.error_label.isHidden() is False
+
+    ps.height_input.setText("168")
+    assert ps.validate_and_save() is True
+    assert ps.error_label.isHidden() is True
+    assert ParticipantRepository(db).get_by_nim("220999") is not None
+    win.close()
+
+
+def test_participant_screen_nim_lookup_autofills_and_shows_session_count(qtbot, tmp_path: Path):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    p_repo = ParticipantRepository(db)
+    s_repo = SessionRepository(db)
+    p_repo.upsert(
+        Participant(nim="FIS100", full_name="Rina Kartika", age=21, gender="P", height_cm=159.5)
+    )
+    s_repo.save_session("FIS100", _dummy_summary(step_count=50, completion_status="completed", clinical_flag="Normal"))
+    s_repo.save_session("FIS100", _dummy_summary(step_count=50, completion_status="completed", clinical_flag="Normal"))
+
+    win = MainWindow(cfg, db, start_camera=False)
+    qtbot.addWidget(win)
+    ps = win.participant_screen
+
+    ps.nim_input.setText("  fis100 ")
+    assert ps.lookup_nim() is True
+    assert ps.name_input.text() == "Rina Kartika"
+    assert ps.age_input.text() == "21"
+    assert ps.gender_combo.currentData() == "P"
+    assert ps.height_input.text() == "159.5"
+    assert "2" in ps.session_badge_label.text()
+    assert win.active_participant is not None
+    assert win.active_participant.nim == "FIS100"
+
+    # Switching NIM to an unregistered ID clears old auto-filled profile cleanly
+    ps.nim_input.setText("FIS999")
+    assert ps.name_input.text() == ""
+    assert win.active_participant is None
+    win.close()
+
+
+def test_prep_screen_hides_imu_and_handles_camera_settings_and_override(qtbot, tmp_path: Path):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    def make_worker(c):
+        w = _FakeVisionWorker(c)
+        workers.append(w)
+        return w
+
+    cameras = [
+        SimpleNamespace(index=0, name="Webcam Laptop (DSHOW)"),
+        SimpleNamespace(index=1, name="iPhone DroidCam (DSHOW)"),
+    ]
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=make_worker,
+        camera_lister=lambda: cameras,
+    )
+    qtbot.addWidget(win)
+    ps = win.participant_screen
+    ps.nim_input.setText("220102")
+    ps.name_input.setText("Andi")
+    ps.height_input.setText("172")
+    ps.continue_button.click()
+
+    prep = win.prep_screen
+    assert win.stacked_widget.currentWidget() is prep
+    assert prep.imu_radio.isHidden() is True
+    assert "3,5–4,0 m" in prep.guidance_label.text()
+    assert "2,5–3,0 m" in prep.guidance_label.text()
+    assert prep.camera_combo.count() == 2
+    assert prep.start_calibration_button.isEnabled() is False
+
+    # Not ready precheck keeps button locked until ready or override
+    workers[0].precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=False,
+            centered=True,
+            scale_ok=False,
+            lighting_ok=True,
+            aruco_visible=None,
+            ready=False,
+            messages=("Seluruh tubuh belum terlihat.",),
+        )
+    )
+    assert prep.start_calibration_button.isEnabled() is False
+
+    # Emergency override unlocks Mulai Kalibrasi
+    prep.override_checkbox.setChecked(True)
+    assert prep.start_calibration_button.isEnabled() is True
+    prep.override_checkbox.setChecked(False)
+    assert prep.start_calibration_button.isEnabled() is False
+
+    # Ready precheck unlocks Mulai Kalibrasi
+    workers[0].precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=True,
+            centered=True,
+            scale_ok=True,
+            lighting_ok=True,
+            aruco_visible=True,
+            ready=True,
+            messages=("Siap kalibrasi.",),
+        )
+    )
+    assert prep.start_calibration_button.isEnabled() is True
+
+    # Rotation, mirror, camera index, and sensor mode propagate to worker
+    prep.camera_combo.setCurrentIndex(1)
+    prep.rotation_combo.setCurrentIndex(prep.rotation_combo.findData(90))
+    prep.mirror_checkbox.setChecked(True)
+    prep.aruco_radio.setChecked(True)
+    assert workers[0].configured_calls[-1] == (1, 90, True, "camera_aruco")
+    win.close()
+
+
+def test_mainwindow_audio_cues_settings_target_steps_and_error_handling(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    def make_worker(c):
+        w = _FakeVisionWorker(c)
+        workers.append(w)
+        return w
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=make_worker,
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+
+    played_cues: list[str] = []
+    monkeypatch.setattr(win.audio_player, "play", lambda cue: played_cues.append(cue) or True)
+
+    # Update target_steps via SettingsDialog
+    def _fake_exec(dialog_self: SettingsDialog) -> int:
+        dialog_self.target_steps_spin.setValue(30)
+        dialog_self.mute_checkbox.setChecked(True)
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(SettingsDialog, "exec", _fake_exec)
+    win.open_settings_dialog()
+    assert win.target_steps == 30
+    assert win.audio_player.is_muted is True
+    win.mute_button.setChecked(False)
+    assert win.audio_player.is_muted is False
+
+    win.participant_screen.nim_input.setText("220555")
+    win.participant_screen.name_input.setText("Sari")
+    win.participant_screen.height_input.setText("160")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    assert worker.precheck_calls[-1] == (160.0, "camera_pose", 30)
+
+    # Frame routing on PrepScreen
+    worker.frame_ready.emit(QImage(320, 180, QImage.Format_RGB888))
+    assert win.prep_screen.video_canvas.last_aspect_ratio > 1.5
+
+    # Start calibration -> plays "kalibrasi" and shows TestScreen countdown
+    win.prep_screen.override_checkbox.setChecked(True)
+    win.prep_screen.start_calibration_button.click()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    assert played_cues == ["kalibrasi"]
+    assert worker.calibration_calls == 1
+
+    # Frame routing on TestScreen (portrait 9:16)
+    worker.frame_ready.emit(QImage(180, 320, QImage.Format_RGB888))
+    assert win.test_screen.video_canvas.last_aspect_ratio < 0.7
+
+    worker.live_metrics_updated.emit(
+        LiveMetrics(
+            state="CALIBRATING",
+            step_count=0,
+            target_steps=30,
+            elapsed_s=0.0,
+            calibration_remaining_s=2.2,
+            yaw_deg=0.0,
+            tilt_deg=0.0,
+            sway_cm=0.0,
+            rotation_direction="Netral",
+            fallback_active=False,
+            quality_warnings=(),
+        )
+    )
+    assert win.test_screen.countdown_overlay.isHidden() is False
+    assert win.test_screen.manual_stop_button.isEnabled() is False
+
+    # Calibration failed -> reverts to PrepScreen and shows retry banner
+    worker.session_event.emit("calibration_failed")
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert win.error_banner.isHidden() is False
+    assert "kalibrasi" in win.error_banner.text().lower()
+
+    # Retry calibration -> calibration_done plays "mulai"
+    win.prep_screen.start_calibration_button.click()
+    worker.session_event.emit("calibration_done")
+    assert played_cues[-1] == "mulai"
+
+    worker.live_metrics_updated.emit(
+        LiveMetrics(
+            state="RUNNING",
+            step_count=15,
+            target_steps=30,
+            elapsed_s=12.5,
+            calibration_remaining_s=0.0,
+            yaw_deg=-18.4,
+            tilt_deg=-2.1,
+            sway_cm=-3.2,
+            rotation_direction="Kiri",
+            fallback_active=True,
+            quality_warnings=("Pergelangan kaki terpotong: pelacakan langkah beralih ke lutut.",),
+        )
+    )
+    assert win.test_screen.countdown_overlay.isHidden() is True
+    assert win.test_screen.manual_stop_button.isEnabled() is True
+    assert win.test_screen.step_counter_label.text() == "15 / 30"
+    assert "kiri" in win.test_screen.direction_label.text().lower()
+    assert win.test_screen.warnings_banner.isHidden() is False
+
+    # Manual stop and cancel buttons dispatch to worker cleanly
+    win.test_screen.manual_stop_button.click()
+    assert worker.manual_stop_calls == 1
+
+    worker.session_event.emit("halfway")
+    assert played_cues[-1] == "setengah"
+
+    worker.session_event.emit("completed")
+    assert played_cues[-1] == "selesai"
+
+    summary = _dummy_summary(
+        target_steps=30,
+        step_count=30,
+        completion_status="completed",
+        clinical_flag="Deviasi Signifikan",
+        final_yaw_deg=-35.0,
+        rotation_direction="Kiri",
+    )
+    worker.summary_ready.emit(summary)
+    assert win.stacked_widget.currentWidget() is win.review_screen
+    assert CLINICAL_DISCLAIMER_ID in win.review_screen.disclaimer_label.text()
+    assert "Estimasi" in win.review_screen.lateral_shift_title.text()
+    assert "Estimasi" in win.review_screen.forward_shift_title.text()
+
+    # Cancel test button returns to PrepScreen and resets worker
+    win.review_screen.discard_button.click()
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    win.prep_screen.start_calibration_button.click()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    win.test_screen.cancel_button.click()
+    assert worker.cancel_calls == 1
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+
+    # Non-blocking error handling from worker
+    worker.error_occurred.emit("Koneksi kamera terputus.")
+    assert win.error_banner.isHidden() is False
+    assert "kamera" in win.error_banner.text().lower()
+
+    win.close()
+    assert worker.stop_calls >= 1
+
+
+def test_review_discard_vs_save_and_history_export(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    win = MainWindow(cfg, db, start_camera=False)
+    qtbot.addWidget(win)
+
+    win.participant_screen.nim_input.setText("220101")
+    win.participant_screen.name_input.setText("Dewi")
+    win.participant_screen.height_input.setText("165")
+    assert win.participant_screen.validate_and_save() is True
+
+    # Enter review and discard -> DB remains empty
+    win.show_review(_dummy_summary())
+    win.review_screen.discard_button.click()
+    assert len(SessionRepository(db).list_sessions()) == 0
+
+    # Enter review and save -> DB has 1 record visible in History
+    win.show_review(_dummy_summary())
+    win.review_screen.notes_input.setPlainText("Cukup stabil")
+    win.review_screen.save_button.click()
+    assert len(SessionRepository(db).list_sessions()) == 1
+
+    win.show_history()
+    hs = win.history_screen
+    assert hs.table.rowCount() == 1
+    assert "Dewi" in hs.detail_summary_label.text()
+
+    # Search and date filters
+    hs.search_input.setText("tidakada")
+    assert hs.table.rowCount() == 0
+    hs.search_input.setText("220101")
+    assert hs.table.rowCount() == 1
+    hs.date_filter_input.setText("1999-01")
+    assert hs.table.rowCount() == 0
+    hs.date_filter_input.clear()
+    assert hs.table.rowCount() == 1
+
+    # Export CSV & XLSX into data/exports/
+    csv_target = cfg.exports_dir / "uji_fst.csv"
+    xlsx_target = cfg.exports_dir / "uji_fst.xlsx"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(csv_target), "CSV (*.csv)"),
+    )
+    hs.export_csv_button.click()
+    assert csv_target.exists()
+    assert "Cukup stabil" in csv_target.read_text(encoding="utf-8-sig")
+
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *args, **kwargs: (str(xlsx_target), "Excel (*.xlsx)"),
+    )
+    hs.export_xlsx_button.click()
+    assert xlsx_target.exists()
+    wb = openpyxl.load_workbook(xlsx_target)
+    try:
+        assert "Data FST" in wb.sheetnames
+        assert wb["Data FST"].max_row == 2
+    finally:
+        wb.close()
+
+    # Export OSError (e.g. file locked by Excel) shows Indonesian error banner without crashing
+    import app.ui.screens.history_screen as hs_mod
+
+    monkeypatch.setattr(
+        hs_mod,
+        "export_sessions_csv",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("locked")),
+    )
+    assert hs.export_csv(output_path=csv_target) is None
+    assert hs.status_banner.isHidden() is False
+    assert "gagal mengekspor" in hs.status_banner.text().lower()
+
+    # Delete session confirmation: No keeps row, Yes deletes row
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.No)
+    hs.delete_button.click()
+    assert hs.table.rowCount() == 1
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+    hs.delete_button.click()
+    assert hs.table.rowCount() == 0
+    assert len(SessionRepository(db).list_sessions()) == 0
+    win.close()
+
+
+def test_app_main_bootstraps_logging_and_launches_window(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    import app.main as app_main
+
+    cfg = load_config(base_dir=tmp_path)
+    monkeypatch.setattr(app_main, "load_config", lambda: cfg)
+    monkeypatch.setattr(app_main, "_run_event_loop", lambda qapp: 0)
+
+    exit_code = app_main.main(start_camera=False, show_window=False)
+    assert exit_code == 0
+    assert (cfg.logs_dir / "app.log").exists()
+    assert cfg.db_path.exists()

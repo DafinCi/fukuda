@@ -1,0 +1,227 @@
+"""Screen 3: Active 3-second calibration and live Fukuda Stepping Test monitor."""
+
+import math
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.models.domain import LiveMetrics
+from app.ui.widgets.video_canvas import VideoCanvas
+
+
+class TestScreen(QWidget):
+    """Display live calibration countdown, giant step counter, and anatomical telemetry."""
+
+    __test__ = False
+
+    manual_stop_requested = Signal()
+    cancel_requested = Signal()
+
+    def __init__(self, target_steps: int = 50, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._target_steps = int(target_steps)
+        self._build_ui()
+        self._connect_signals()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+
+        title = QLabel("3. Kalibrasi & Pelaksanaan Fukuda Stepping Test")
+        title.setObjectName("ScreenTitle")
+        root.addWidget(title)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        # Left: live video feed with overlaid 3s calibration countdown
+        video_card = QFrame()
+        video_card.setObjectName("Card")
+        video_grid = QGridLayout(video_card)
+        video_grid.setContentsMargins(12, 12, 12, 12)
+
+        self.video_canvas = VideoCanvas()
+        self.video_canvas.set_placeholder_text("Menunggu umpan kamera...")
+
+        self.countdown_overlay = QLabel()
+        self.countdown_overlay.setObjectName("CountdownOverlay")
+        self.countdown_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.countdown_overlay.setWordWrap(True)
+        self.countdown_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.countdown_overlay.hide()
+
+        video_grid.addWidget(self.video_canvas, 0, 0)
+        video_grid.addWidget(
+            self.countdown_overlay,
+            0,
+            0,
+            alignment=Qt.AlignmentFlag.AlignCenter,
+        )
+        body.addWidget(video_card, stretch=3)
+
+        # Right: giant step counter, direction arrow, telemetry cards, controls
+        panel = QFrame()
+        panel.setObjectName("Card")
+        panel.setMinimumWidth(420)
+        panel.setMaximumWidth(560)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(16, 16, 16, 16)
+        panel_layout.setSpacing(12)
+
+        counter_caption = QLabel("JUMLAH LANGKAH")
+        counter_caption.setObjectName("SectionTitle")
+        counter_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        panel_layout.addWidget(counter_caption)
+
+        self.step_counter_label = QLabel(f"0 / {self._target_steps}")
+        self.step_counter_label.setObjectName("StepCounterLabel")
+        self.step_counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        panel_layout.addWidget(self.step_counter_label)
+
+        self.step_progress = QProgressBar()
+        self.step_progress.setRange(0, max(1, self._target_steps))
+        self.step_progress.setValue(0)
+        self.step_progress.setTextVisible(False)
+        panel_layout.addWidget(self.step_progress)
+
+        self.direction_label = QLabel("● Netral")
+        self.direction_label.setObjectName("DirectionBanner")
+        self.direction_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        panel_layout.addWidget(self.direction_label)
+
+        # Telemetry grid (Yaw, Tilt, Sway, Elapsed)
+        metrics_grid = QGridLayout()
+        metrics_grid.setSpacing(8)
+        self.yaw_value_label = self._add_telemetry_card(metrics_grid, 0, 0, "Yaw (Rotasi)")
+        self.tilt_value_label = self._add_telemetry_card(metrics_grid, 0, 1, "Tilt (Kemiringan)")
+        self.sway_value_label = self._add_telemetry_card(metrics_grid, 1, 0, "Sway Lateral")
+        self.elapsed_value_label = self._add_telemetry_card(metrics_grid, 1, 1, "Durasi Tes")
+        panel_layout.addLayout(metrics_grid)
+
+        self.warnings_banner = QLabel()
+        self.warnings_banner.setObjectName("WarningBanner")
+        self.warnings_banner.setWordWrap(True)
+        self.warnings_banner.hide()
+        panel_layout.addWidget(self.warnings_banner)
+
+        panel_layout.addStretch(1)
+
+        self.manual_stop_button = QPushButton("Selesaikan & Review Sekarang")
+        self.manual_stop_button.setProperty("role", "warning")
+        self.manual_stop_button.setMinimumHeight(42)
+        self.manual_stop_button.setEnabled(False)
+
+        self.cancel_button = QPushButton("Batalkan / Ulangi")
+        self.cancel_button.setProperty("role", "danger")
+        self.cancel_button.setMinimumHeight(38)
+
+        panel_layout.addWidget(self.manual_stop_button)
+        panel_layout.addWidget(self.cancel_button)
+
+        body.addWidget(panel, stretch=2)
+        root.addLayout(body, stretch=1)
+
+    def _add_telemetry_card(
+        self,
+        grid: QGridLayout,
+        row: int,
+        col: int,
+        caption: str,
+    ) -> QLabel:
+        card = QFrame()
+        card.setObjectName("MetricCard")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(2)
+        title = QLabel(caption)
+        title.setObjectName("MutedLabel")
+        value = QLabel("0.0")
+        value.setStyleSheet("font-size: 14pt; font-weight: 700; background-color: transparent;")
+        layout.addWidget(title)
+        layout.addWidget(value)
+        grid.addWidget(card, row, col)
+        return value
+
+    def _connect_signals(self) -> None:
+        self.manual_stop_button.clicked.connect(self.manual_stop_requested.emit)
+        self.cancel_button.clicked.connect(self.cancel_requested.emit)
+
+    def set_target_steps(self, target_steps: int) -> None:
+        """Update target step count shown on counter and progress bar."""
+        self._target_steps = max(1, int(target_steps))
+        self.step_progress.setRange(0, self._target_steps)
+        current_text = self.step_counter_label.text().split("/")[0].strip()
+        try:
+            current_steps = int(current_text)
+        except ValueError:
+            current_steps = 0
+        self.step_counter_label.setText(f"{current_steps} / {self._target_steps}")
+
+    def show_calibrating(self, target_steps: int, duration_s: float = 3.0) -> None:
+        """Initialize the 3-second calibration countdown overlay."""
+        self._target_steps = max(1, int(target_steps))
+        self.step_counter_label.setText(f"0 / {self._target_steps}")
+        self.step_progress.setRange(0, self._target_steps)
+        self.step_progress.setValue(0)
+        self.direction_label.setText("● Netral")
+        self.yaw_value_label.setText("0.0°")
+        self.tilt_value_label.setText("0.0°")
+        self.sway_value_label.setText("0.0 cm")
+        self.elapsed_value_label.setText("0.0 dtk")
+        self.warnings_banner.hide()
+        self.manual_stop_button.setEnabled(False)
+
+        secs = max(1, int(math.ceil(duration_s)))
+        self.countdown_overlay.setText(
+            f"KALIBRASI DIAM — {secs}\n"
+            "Berdiri tegak diam, kedua lengan lurus ke depan, tutup mata."
+        )
+        self.countdown_overlay.show()
+
+    def update_live_metrics(self, metrics: LiveMetrics) -> None:
+        """Refresh giant step counter, anatomical arrow, and countdown overlay."""
+        target = max(1, int(metrics.target_steps))
+        self._target_steps = target
+        self.step_counter_label.setText(f"{metrics.step_count} / {target}")
+        self.step_progress.setRange(0, target)
+        self.step_progress.setValue(min(metrics.step_count, target))
+
+        if metrics.rotation_direction == "Kiri":
+            self.direction_label.setText("◀ Kiri (Anatomi)")
+        elif metrics.rotation_direction == "Kanan":
+            self.direction_label.setText("Kanan (Anatomi) ▶")
+        else:
+            self.direction_label.setText("● Netral")
+
+        self.yaw_value_label.setText(f"{metrics.yaw_deg:+.1f}°")
+        self.tilt_value_label.setText(f"{metrics.tilt_deg:+.1f}°")
+        self.sway_value_label.setText(f"{metrics.sway_cm:+.1f} cm")
+        self.elapsed_value_label.setText(f"{metrics.elapsed_s:.1f} dtk")
+
+        if metrics.state == "CALIBRATING":
+            secs = max(1, int(math.ceil(max(0.0, metrics.calibration_remaining_s))))
+            self.countdown_overlay.setText(
+                f"KALIBRASI DIAM — {secs}\n"
+                "Tetap berdiri diam dan tutup mata..."
+            )
+            self.countdown_overlay.show()
+            self.manual_stop_button.setEnabled(False)
+        else:
+            self.countdown_overlay.hide()
+            self.manual_stop_button.setEnabled(metrics.state == "RUNNING")
+
+        if metrics.quality_warnings:
+            self.warnings_banner.setText("\n".join(metrics.quality_warnings))
+            self.warnings_banner.show()
+        else:
+            self.warnings_banner.hide()

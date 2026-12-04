@@ -1,0 +1,350 @@
+"""Screen 2: Camera setup, orientation, sensor mode selection, and pre-test check."""
+
+from collections.abc import Sequence
+from typing import Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from app.config import AppConfig
+from app.models.domain import Participant, PrecheckStatus
+from app.ui.styles import set_status_variant
+from app.ui.widgets.video_canvas import VideoCanvas
+
+
+class PrepScreen(QWidget):
+    """Pre-test camera framing, rotation/mirror controls, and readiness check screen."""
+
+    camera_config_changed = Signal(int, int, bool, str)
+    refresh_cameras_requested = Signal()
+    start_calibration_requested = Signal()
+    back_requested = Signal()
+
+    def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._config = config
+        self._target_steps = int(config.target_steps)
+        self._participant: Participant | None = None
+        self._precheck_ready = False
+
+        self._build_ui()
+        self._connect_signals()
+        self.reset_precheck()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
+
+        top_row = QHBoxLayout()
+        title = QLabel("2. Persiapan Kamera & Pemeriksaan Posisi")
+        title.setObjectName("ScreenTitle")
+        self.participant_banner = QLabel("Peserta belum dipilih")
+        self.participant_banner.setProperty("pill", True)
+        set_status_variant(self.participant_banner, "neutral")
+        top_row.addWidget(title)
+        top_row.addStretch(1)
+        top_row.addWidget(self.participant_banner)
+        root.addLayout(top_row)
+
+        self.guidance_label = QLabel(
+            "Panduan Jarak Kamera: Webcam laptop: 3,5–4,0 m | iPhone portrait: 2,5–3,0 m "
+            "(Tinggi kamera ±100–120 cm, seluruh tubuh dari bahu hingga pergelangan kaki terlihat)."
+        )
+        self.guidance_label.setObjectName("GuidanceBanner")
+        self.guidance_label.setWordWrap(True)
+        root.addWidget(self.guidance_label)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        # Left: live adaptive video preview
+        video_card = QFrame()
+        video_card.setObjectName("Card")
+        video_layout = QVBoxLayout(video_card)
+        video_layout.setContentsMargins(12, 12, 12, 12)
+        video_layout.setSpacing(8)
+        self.video_canvas = VideoCanvas()
+        self.video_canvas.set_placeholder_text(
+            "Pratinjau kamera akan tampil di sini.\n"
+            "Pastikan kamera terpasang lalu klik Refresh Kamera bila perlu."
+        )
+        video_layout.addWidget(self.video_canvas, stretch=1)
+        body.addWidget(video_card, stretch=3)
+
+        # Right: scrollable controls + readiness lights
+        ctrl_scroll = QScrollArea()
+        ctrl_scroll.setWidgetResizable(True)
+        ctrl_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ctrl_scroll.setMinimumWidth(350)
+        ctrl_scroll.setMaximumWidth(440)
+
+        ctrl_card = QFrame()
+        ctrl_card.setObjectName("Card")
+        ctrl_layout = QVBoxLayout(ctrl_card)
+        ctrl_layout.setContentsMargins(16, 14, 16, 14)
+        ctrl_layout.setSpacing(12)
+
+        cam_title = QLabel("Pengaturan Kamera & Sensor")
+        cam_title.setObjectName("SectionTitle")
+        ctrl_layout.addWidget(cam_title)
+
+        cam_row = QHBoxLayout()
+        cam_row.setSpacing(8)
+        self.camera_combo = QComboBox()
+        self.camera_combo.addItem("Kamera 0 (Default)", 0)
+        self.refresh_cameras_button = QPushButton("Refresh Kamera")
+        cam_row.addWidget(self.camera_combo, stretch=1)
+        cam_row.addWidget(self.refresh_cameras_button)
+
+        self.rotation_combo = QComboBox()
+        for deg in (0, 90, 180, 270):
+            self.rotation_combo.addItem(f"{deg}°", deg)
+
+        self.mirror_checkbox = QCheckBox("Cerminkan Horizontal (Mirror / Flip)")
+
+        cam_form = QFormLayout()
+        cam_form.setHorizontalSpacing(10)
+        cam_form.setVerticalSpacing(8)
+        cam_form.addRow("Perangkat:", cam_row)
+        cam_form.addRow("Rotasi:", self.rotation_combo)
+        ctrl_layout.addLayout(cam_form)
+        ctrl_layout.addWidget(self.mirror_checkbox)
+
+        sensor_title = QLabel("Mode Pelacakan Orientasi")
+        sensor_title.setObjectName("SectionTitle")
+        ctrl_layout.addWidget(sensor_title)
+
+        self.pose_radio = QRadioButton("Kamera Pose (Tanpa Marker)")
+        self.aruco_radio = QRadioButton("Kamera + ArUco (Akurasi Tinggi)")
+        self.imu_radio = QRadioButton("IMU 6-DOF (Fase 2)")
+        self.pose_radio.setChecked(True)
+        self.imu_radio.setVisible(bool(self._config.enable_imu_ui))
+        self.imu_radio.setEnabled(bool(self._config.enable_imu_ui))
+
+        self._sensor_group = QButtonGroup(self)
+        self._sensor_group.addButton(self.pose_radio)
+        self._sensor_group.addButton(self.aruco_radio)
+        self._sensor_group.addButton(self.imu_radio)
+
+        ctrl_layout.addWidget(self.pose_radio)
+        ctrl_layout.addWidget(self.aruco_radio)
+        ctrl_layout.addWidget(self.imu_radio)
+
+        ready_title = QLabel("Indikator Kesiapan Pra-Tes")
+        ready_title.setObjectName("SectionTitle")
+        ctrl_layout.addWidget(ready_title)
+
+        self.body_status_pill = self._make_pill("Seluruh Tubuh: Menunggu")
+        self.center_status_pill = self._make_pill("Posisi di Tengah: Menunggu")
+        self.scale_status_pill = self._make_pill("Jarak & Skala: Menunggu")
+        self.lighting_status_pill = self._make_pill("Pencahayaan: Menunggu")
+        self.aruco_status_pill = self._make_pill("Marker ArUco: Opsional (Mode Pose)")
+
+        for pill in (
+            self.body_status_pill,
+            self.center_status_pill,
+            self.scale_status_pill,
+            self.lighting_status_pill,
+            self.aruco_status_pill,
+        ):
+            ctrl_layout.addWidget(pill)
+
+        self.precheck_messages_label = QLabel("Menunggu analisis frame kamera...")
+        self.precheck_messages_label.setObjectName("MutedLabel")
+        self.precheck_messages_label.setWordWrap(True)
+        ctrl_layout.addWidget(self.precheck_messages_label)
+
+        self.override_checkbox = QCheckBox(
+            "Lewati pemeriksaan otomatis (Mode Darurat)"
+        )
+        ctrl_layout.addWidget(self.override_checkbox)
+
+        ctrl_layout.addStretch(1)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(8)
+        self.back_button = QPushButton("Kembali")
+        self.start_calibration_button = QPushButton("Mulai Kalibrasi")
+        self.start_calibration_button.setProperty("role", "primary")
+        self.start_calibration_button.setEnabled(False)
+        action_row.addWidget(self.back_button)
+        action_row.addWidget(self.start_calibration_button, stretch=1)
+        ctrl_layout.addLayout(action_row)
+
+        ctrl_scroll.setWidget(ctrl_card)
+        body.addWidget(ctrl_scroll, stretch=2)
+        root.addLayout(body, stretch=1)
+
+    def _make_pill(self, text: str) -> QLabel:
+        pill = QLabel(text)
+        pill.setProperty("pill", True)
+        set_status_variant(pill, "neutral")
+        return pill
+
+    def _connect_signals(self) -> None:
+        self.camera_combo.currentIndexChanged.connect(self._emit_camera_config)
+        self.rotation_combo.currentIndexChanged.connect(self._emit_camera_config)
+        self.mirror_checkbox.toggled.connect(self._emit_camera_config)
+        self.pose_radio.toggled.connect(self._on_sensor_mode_toggled)
+        self.aruco_radio.toggled.connect(self._on_sensor_mode_toggled)
+        self.refresh_cameras_button.clicked.connect(self.refresh_cameras_requested.emit)
+        self.override_checkbox.toggled.connect(lambda _checked: self._refresh_start_button())
+        self.start_calibration_button.clicked.connect(self.start_calibration_requested.emit)
+        self.back_button.clicked.connect(self.back_requested.emit)
+
+    def _on_sensor_mode_toggled(self, checked: bool) -> None:
+        if not checked:
+            return
+        self._update_aruco_pill_visibility(None)
+        self._emit_camera_config()
+
+    def _emit_camera_config(self, *_args: object) -> None:
+        self.camera_config_changed.emit(
+            self.selected_camera_index(),
+            self.selected_rotation_deg(),
+            self.is_mirrored(),
+            self.selected_sensor_mode(),
+        )
+
+    def set_participant(self, participant: Participant | None, target_steps: int) -> None:
+        """Update active participant header and target step count."""
+        self._participant = participant
+        self._target_steps = int(target_steps)
+        self._refresh_participant_banner()
+        self._refresh_start_button()
+
+    def set_target_steps(self, target_steps: int) -> None:
+        """Update displayed target step count."""
+        self._target_steps = int(target_steps)
+        self._refresh_participant_banner()
+
+    def _refresh_participant_banner(self) -> None:
+        if self._participant is None:
+            self.participant_banner.setText("Peserta belum dipilih")
+            set_status_variant(self.participant_banner, "warn")
+            return
+        self.participant_banner.setText(
+            f"Peserta: {self._participant.full_name} ({self._participant.nim}) | "
+            f"{self._participant.height_cm:g} cm | Target {self._target_steps} langkah"
+        )
+        set_status_variant(self.participant_banner, "info")
+
+    def set_cameras(self, devices: Sequence[Any]) -> None:
+        """Populate camera dropdown while preserving current selection if available."""
+        previous_idx = self.selected_camera_index()
+        self.camera_combo.blockSignals(True)
+        self.camera_combo.clear()
+        if devices:
+            for dev in devices:
+                self.camera_combo.addItem(str(dev.name), int(dev.index))
+        else:
+            self.camera_combo.addItem("Kamera 0 (Default)", 0)
+
+        match_pos = self.camera_combo.findData(previous_idx)
+        self.camera_combo.setCurrentIndex(match_pos if match_pos >= 0 else 0)
+        self.camera_combo.blockSignals(False)
+
+        if self.selected_camera_index() != previous_idx:
+            self._emit_camera_config()
+
+    def selected_camera_index(self) -> int:
+        """Return currently selected camera index (non-negative int)."""
+        data = self.camera_combo.currentData()
+        return int(data) if data is not None else 0
+
+    def selected_rotation_deg(self) -> int:
+        """Return selected frame rotation in degrees (0, 90, 180, or 270)."""
+        data = self.rotation_combo.currentData()
+        return int(data) if data is not None else 0
+
+    def is_mirrored(self) -> bool:
+        """Return whether horizontal un-mirroring is enabled."""
+        return bool(self.mirror_checkbox.isChecked())
+
+    def selected_sensor_mode(self) -> str:
+        """Return selected orientation provider key ('camera_pose' or 'camera_aruco')."""
+        if self.aruco_radio.isChecked():
+            return "camera_aruco"
+        return "camera_pose"
+
+    def reset_precheck(self) -> None:
+        """Reset all readiness indicators back to waiting state."""
+        self._precheck_ready = False
+        self._set_pill(self.body_status_pill, "Seluruh Tubuh: Menunggu", "neutral")
+        self._set_pill(self.center_status_pill, "Posisi di Tengah: Menunggu", "neutral")
+        self._set_pill(self.scale_status_pill, "Jarak & Skala: Menunggu", "neutral")
+        self._set_pill(self.lighting_status_pill, "Pencahayaan: Menunggu", "neutral")
+        self._update_aruco_pill_visibility(None)
+        self.precheck_messages_label.setText(
+            "Posisikan peserta di depan kamera lalu pastikan semua lampu indikator hijau."
+        )
+        self._refresh_start_button()
+
+    def update_precheck(self, status: PrecheckStatus) -> None:
+        """Update readiness indicator pills and Indonesian messages from VisionWorker."""
+        self._set_pill(
+            self.body_status_pill,
+            "Seluruh Tubuh: Terlihat" if status.full_body_visible else "Seluruh Tubuh: Belum Lengkap",
+            "ok" if status.full_body_visible else "error",
+        )
+        self._set_pill(
+            self.center_status_pill,
+            "Posisi di Tengah: OK" if status.centered else "Posisi di Tengah: Geser ke Tengah",
+            "ok" if status.centered else "warn",
+        )
+        self._set_pill(
+            self.scale_status_pill,
+            "Jarak & Skala: OK" if status.scale_ok else "Jarak & Skala: Sesuaikan Jarak",
+            "ok" if status.scale_ok else "warn",
+        )
+        self._set_pill(
+            self.lighting_status_pill,
+            "Pencahayaan: OK" if status.lighting_ok else "Pencahayaan: Terlalu Gelap",
+            "ok" if status.lighting_ok else "error",
+        )
+        self._update_aruco_pill_visibility(status.aruco_visible)
+
+        self._precheck_ready = bool(status.ready)
+        if status.messages:
+            self.precheck_messages_label.setText("\n".join(f"• {m}" for m in status.messages))
+        else:
+            self.precheck_messages_label.setText("Pemeriksaan siap.")
+        self._refresh_start_button()
+
+    def _update_aruco_pill_visibility(self, aruco_visible: bool | None) -> None:
+        if self.selected_sensor_mode() != "camera_aruco":
+            self._set_pill(
+                self.aruco_status_pill,
+                "Marker ArUco: Opsional (Mode Pose)",
+                "neutral",
+            )
+            return
+
+        if aruco_visible is True:
+            self._set_pill(self.aruco_status_pill, "Marker ArUco: Terdeteksi", "ok")
+        else:
+            self._set_pill(self.aruco_status_pill, "Marker ArUco: Belum Terdeteksi", "error")
+
+    def _set_pill(self, label: QLabel, text: str, variant: str) -> None:
+        label.setText(text)
+        set_status_variant(label, variant)
+
+    def _refresh_start_button(self) -> None:
+        can_start = self._participant is not None and (
+            self._precheck_ready or self.override_checkbox.isChecked()
+        )
+        self.start_calibration_button.setEnabled(can_start)
