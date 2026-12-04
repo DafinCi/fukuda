@@ -538,3 +538,95 @@ def test_app_main_bootstraps_logging_and_launches_window(
     assert exit_code == 0
     assert (cfg.logs_dir / "app.log").exists()
     assert cfg.db_path.exists()
+
+
+def test_review_save_attributes_pending_participant_even_after_switching_participant_on_screen1(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    p_repo = ParticipantRepository(db)
+    s_repo = SessionRepository(db)
+    p_repo.upsert(Participant(nim="NIM_A", full_name="Peserta A", age=20, gender="P", height_cm=160.0))
+    p_repo.upsert(Participant(nim="NIM_B", full_name="Peserta B", age=22, gender="L", height_cm=175.0))
+
+    win = MainWindow(cfg, db, start_camera=False)
+    qtbot.addWidget(win)
+
+    # Select Participant A and enter ReviewScreen for Participant A's test
+    win.participant_screen.nim_input.setText("NIM_A")
+    assert win.participant_screen.lookup_nim() is True
+    win.show_review(_dummy_summary())
+    assert win.stacked_widget.currentWidget() is win.review_screen
+
+    # Operator navigates to Screen 1, loads Participant B (or clears form), then clicks 4. Review
+    win.nav_participant_btn.click()
+    win.participant_screen.nim_input.setText("NIM_B")
+    assert win.participant_screen.lookup_nim() is True
+    assert win.active_participant is not None and win.active_participant.nim == "NIM_B"
+
+    win.nav_review_btn.click()
+    assert win.stacked_widget.currentWidget() is win.review_screen
+    win.review_screen.save_button.click()
+
+    saved = s_repo.list_sessions()
+    assert len(saved) == 1
+    assert saved[0].participant_nim == "NIM_A"
+    win.close()
+
+
+def test_refresh_cameras_stops_running_worker_before_probing_and_restarts_after(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    events: list[str] = []
+
+    class _TrackingWorker(_FakeVisionWorker):
+        def start(self) -> None:
+            events.append("worker_start")
+            super().start()
+
+        def stop_worker(self, timeout_ms: int = 3000) -> None:
+            events.append("worker_stop")
+            super().stop_worker(timeout_ms)
+
+    def _lister():
+        events.append(f"list_cameras(running={workers[0].isRunning()})")
+        return [SimpleNamespace(index=0, name="Webcam Laptop (DSHOW)")]
+
+    workers: list[_TrackingWorker] = []
+
+    def make_worker(c):
+        w = _TrackingWorker(c)
+        workers.append(w)
+        return w
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=make_worker,
+        camera_lister=_lister,
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220777")
+    win.participant_screen.name_input.setText("Citra")
+    win.participant_screen.height_input.setText("164")
+    win.participant_screen.continue_button.click()
+
+    assert workers[0].isRunning() is True
+    events.clear()
+
+    win.prep_screen.refresh_cameras_button.click()
+
+    assert events == [
+        "worker_stop",
+        "list_cameras(running=False)",
+        "worker_start",
+    ]
+    assert workers[0].isRunning() is True
+    win.close()
+

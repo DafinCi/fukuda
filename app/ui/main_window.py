@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
         self.target_steps: int = int(config.target_steps)
         self.active_participant: Participant | None = None
         self._pending_summary: TestSummary | None = None
+        self._pending_participant: Participant | None = None
         self._test_locked = False
 
         self.setWindowTitle("Fukuda Stepping Test (FST) — Alat Ukur Fisioterapi")
@@ -313,6 +314,7 @@ class MainWindow(QMainWindow):
         self._update_nav_state()
 
         if not self._cameras_loaded and (self._start_camera or self._camera_lister is not None):
+            self._stop_worker_if_running()
             self._populate_cameras()
 
         self._sync_worker_precheck(ensure_running=self._start_camera)
@@ -320,9 +322,10 @@ class MainWindow(QMainWindow):
     def show_review(self, summary: TestSummary) -> None:
         """Navigate to Screen 4 (Review) with locked TestSummary."""
         self._pending_summary = summary
+        self._pending_participant = self.active_participant
         self._test_locked = False
         self._stop_worker_if_running()
-        self.review_screen.set_review_data(summary, self.active_participant)
+        self.review_screen.set_review_data(summary, self._pending_participant)
         self.stacked_widget.setCurrentWidget(self.review_screen)
         self._update_nav_state()
 
@@ -337,8 +340,9 @@ class MainWindow(QMainWindow):
         self._update_nav_state()
 
     def refresh_cameras(self) -> None:
-        """Re-enumerate video devices and restart VisionWorker if stopped."""
+        """Stop active capture, re-enumerate video devices, and restart VisionWorker."""
         self.error_banner.hide()
+        self._stop_worker_if_running()
         self._populate_cameras()
         self._sync_worker_precheck(ensure_running=self._start_camera)
 
@@ -347,6 +351,8 @@ class MainWindow(QMainWindow):
         if self.active_participant is None:
             return
         self.error_banner.hide()
+        self._pending_summary = None
+        self._pending_participant = None
         self._test_locked = True
         self.test_screen.show_calibrating(
             self.target_steps,
@@ -464,22 +470,24 @@ class MainWindow(QMainWindow):
         self.show_prep()
 
     def _on_save_review(self, examiner_notes: str) -> None:
-        if self._pending_summary is None or self.active_participant is None:
+        if self._pending_summary is None or self._pending_participant is None:
             self.error_banner.show_message("Tidak ada data tes atau peserta aktif untuk disimpan.")
             return
 
         self._session_repo.save_session(
-            self.active_participant.nim,
+            self._pending_participant.nim,
             self._pending_summary,
             examiner_notes=examiner_notes,
         )
         self._pending_summary = None
+        self._pending_participant = None
         self.participant_screen.refresh_session_badge()
         self.show_history()
         self.history_screen.show_status("Hasil pengukuran berhasil disimpan ke riwayat.")
 
     def _on_discard_review(self) -> None:
         self._pending_summary = None
+        self._pending_participant = None
         self.show_prep()
 
     def _on_worker_error(self, message: str) -> None:
