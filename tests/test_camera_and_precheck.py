@@ -1,0 +1,275 @@
+"""Tests for camera transforms/probing, offline Pose wrapper, and pre-test checker."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from app.core.camera import CameraDevice, CameraStream, list_cameras, transform_frame
+from app.core.pose_detector import OfflinePoseDetector, draw_pose_overlay
+from app.core.precheck import PreTestChecker
+from app.models.domain import Landmark2D, PoseFrame
+
+
+def _full_body_pose(
+    ankle_vis: float = 0.9,
+    hip_x: float = 0.5,
+    head_y: float = 0.12,
+    ankle_y: float = 0.88,
+) -> PoseFrame:
+    lm = {
+        "nose": Landmark2D(hip_x, head_y, 0.0, 0.95),
+        "left_ear": Landmark2D(hip_x + 0.03, head_y, 0.0, 0.9),
+        "right_ear": Landmark2D(hip_x - 0.03, head_y, 0.0, 0.9),
+        "left_shoulder": Landmark2D(hip_x + 0.10, 0.28, 0.0, 0.95),
+        "right_shoulder": Landmark2D(hip_x - 0.10, 0.28, 0.0, 0.95),
+        "left_hip": Landmark2D(hip_x + 0.08, 0.52, 0.0, 0.95),
+        "right_hip": Landmark2D(hip_x - 0.08, 0.52, 0.0, 0.95),
+        "left_knee": Landmark2D(hip_x + 0.08, 0.70, 0.0, 0.95),
+        "right_knee": Landmark2D(hip_x - 0.08, 0.70, 0.0, 0.95),
+        "left_ankle": Landmark2D(hip_x + 0.08, ankle_y, 0.0, ankle_vis),
+        "right_ankle": Landmark2D(hip_x - 0.08, ankle_y, 0.0, ankle_vis),
+    }
+    return PoseFrame(timestamp_s=0.0, landmarks=lm, frame_width=640, frame_height=480)
+
+
+def test_transform_frame_rotation_and_mirror():
+    img = np.zeros((100, 200, 3), dtype=np.uint8)
+    img[0, 0] = (10, 20, 30)
+
+    rot90 = transform_frame(img, rotation_deg=90, mirror=False)
+    assert rot90.shape == (200, 100, 3)
+    assert tuple(rot90[0, 99]) == (10, 20, 30)
+
+    rot180 = transform_frame(img, rotation_deg=180, mirror=False)
+    assert rot180.shape == (100, 200, 3)
+    assert tuple(rot180[99, 199]) == (10, 20, 30)
+
+    rot270 = transform_frame(img, rotation_deg=270, mirror=False)
+    assert rot270.shape == (200, 100, 3)
+    assert tuple(rot270[199, 0]) == (10, 20, 30)
+
+    flipped = transform_frame(img, rotation_deg=0, mirror=True)
+    assert tuple(flipped[0, 199]) == (10, 20, 30)
+
+    with pytest.raises(ValueError, match="rotation_deg"):
+        transform_frame(img, rotation_deg=45, mirror=False)
+
+
+def test_offline_pose_detector_raises_clear_error_when_model_missing(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="pose_landmarker"):
+        OfflinePoseDetector(tmp_path / "pose_landmarker_full.task")
+
+
+def test_precheck_passes_for_centered_full_body_and_fails_on_clipped_ankles_or_dark_frame():
+    bright = np.full((480, 640, 3), 140, dtype=np.uint8)
+    dark = np.full((480, 640, 3), 15, dtype=np.uint8)
+    checker = PreTestChecker(require_aruco=True)
+
+    ok = checker.evaluate(bright, _full_body_pose(), aruco_detected=True)
+    assert ok.ready is True and ok.full_body_visible is True and ok.lighting_ok is True
+
+    clipped = checker.evaluate(bright, _full_body_pose(ankle_vis=0.1), aruco_detected=True)
+    assert clipped.ready is False and clipped.full_body_visible is False
+
+    dim = checker.evaluate(dark, _full_body_pose(), aruco_detected=True)
+    assert dim.ready is False and dim.lighting_ok is False
+
+    no_marker = checker.evaluate(bright, _full_body_pose(), aruco_detected=False)
+    assert no_marker.ready is False and no_marker.aruco_visible is False
+
+
+def test_camera_stream_dshow_fallback_and_list_cameras_releases_handles(monkeypatch):
+    calls: list[tuple[int, int | None]] = []
+    created_caps: list[object] = []
+
+    class FakeCapture:
+        def __init__(self, index: int, api: int | None = None) -> None:
+            calls.append((index, api))
+            created_caps.append(self)
+            self.index = index
+            self.api = api
+            self.released = False
+            # Index 0 fails on CAP_DSHOW, succeeds on default backend; index 2 opens on CAP_DSHOW.
+            if index == 0 and api == cv2.CAP_DSHOW:
+                self._opened = False
+            elif index in (0, 2):
+                self._opened = True
+            else:
+                self._opened = False
+
+        def isOpened(self) -> bool:
+            return self._opened and not self.released
+
+        def read(self):
+            if not self.isOpened():
+                return False, None
+            return True, np.zeros((480, 640, 3), dtype=np.uint8)
+
+        def getBackendName(self) -> str:
+            return "DSHOW" if self.api == cv2.CAP_DSHOW else "MSMF"
+
+        def release(self) -> None:
+            self.released = True
+
+    def fake_video_capture(index: int, api: int | None = None):
+        return FakeCapture(index, api)
+
+    monkeypatch.setattr("app.core.camera.cv2.VideoCapture", fake_video_capture)
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+
+    stream = CameraStream(index=0)
+    assert stream.open() is True
+    assert (0, cv2.CAP_DSHOW) in calls
+    assert (0, None) in calls
+    ok, frame = stream.read()
+    assert ok is True and frame is not None and frame.shape == (480, 640, 3)
+    stream.release()
+    assert stream.read() == (False, None)
+
+    created_caps.clear()
+    devices = list_cameras(max_index=4)
+    assert devices == [
+        CameraDevice(index=0, name="Camera 0 (MSMF)"),
+        CameraDevice(index=2, name="Camera 2 (DSHOW)"),
+    ]
+    assert all(cap.released for cap in created_caps)
+
+
+def test_offline_pose_detector_maps_landmarks_and_enforces_monotonic_timestamps(
+    tmp_path: Path, monkeypatch
+):
+    model_file = tmp_path / "pose_landmarker_full.task"
+    model_file.write_bytes(b"dummy-task-bytes")
+
+    captured_options = []
+    captured_calls = []
+
+    fake_landmarks = [
+        SimpleNamespace(
+            x=0.01 * i,
+            y=0.02 * i,
+            z=-0.01 * i,
+            visibility=0.9 if i != 27 else None,
+        )
+        for i in range(33)
+    ]
+
+    class FakeLandmarker:
+        def __init__(self) -> None:
+            self.closed = False
+            self.return_empty = False
+
+        def detect_for_video(self, image, timestamp_ms: int):
+            captured_calls.append((image.numpy_view().copy(), timestamp_ms))
+            if self.return_empty:
+                return SimpleNamespace(pose_landmarks=[])
+            return SimpleNamespace(pose_landmarks=[fake_landmarks])
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake_instance = FakeLandmarker()
+
+    def fake_create_from_options(options):
+        captured_options.append(options)
+        return fake_instance
+
+    monkeypatch.setattr(
+        "app.core.pose_detector.PoseLandmarker.create_from_options",
+        fake_create_from_options,
+    )
+
+    detector = OfflinePoseDetector(model_file)
+    assert len(captured_options) == 1
+    assert captured_options[0].base_options.model_asset_path == str(model_file)
+
+    bgr = np.zeros((120, 160, 3), dtype=np.uint8)
+    bgr[10, 20] = (10, 50, 200)  # BGR -> RGB should swap to (200, 50, 10)
+
+    pose1 = detector.detect(bgr, timestamp_ms=100)
+    pose2 = detector.detect(bgr, timestamp_ms=100)
+    pose3 = detector.detect(bgr, timestamp_ms=50)
+
+    assert [ts for _, ts in captured_calls] == [100, 101, 102]
+    assert tuple(captured_calls[0][0][10, 20]) == (200, 50, 10)
+    assert pose1 is not None
+    assert pose1.timestamp_s == pytest.approx(0.100)
+    assert pose2 is not None and pose2.timestamp_s == pytest.approx(0.101)
+    assert pose3 is not None and pose3.timestamp_s == pytest.approx(0.102)
+    assert pose1.frame_width == 160 and pose1.frame_height == 120
+
+    expected_keys = {
+        "nose",
+        "left_ear",
+        "right_ear",
+        "left_shoulder",
+        "right_shoulder",
+        "left_hip",
+        "right_hip",
+        "left_knee",
+        "right_knee",
+        "left_ankle",
+        "right_ankle",
+    }
+    assert set(pose1.landmarks.keys()) == expected_keys
+    assert pose1.landmarks["nose"].x == pytest.approx(0.0)
+    assert pose1.landmarks["left_shoulder"].y == pytest.approx(0.22)
+    assert pose1.landmarks["left_ankle"].visibility == 0.0
+
+    fake_instance.return_empty = True
+    assert detector.detect(bgr, timestamp_ms=200) is None
+
+    detector.close()
+    detector.close()
+    assert fake_instance.closed is True
+    assert detector.detect(bgr, timestamp_ms=300) is None
+
+
+def test_draw_pose_overlay_does_not_mutate_input_and_draws_skeleton():
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    baseline = frame.copy()
+
+    no_pose_out = draw_pose_overlay(frame, None)
+    assert np.array_equal(no_pose_out, baseline)
+    assert no_pose_out is not frame
+
+    pose = _full_body_pose()
+    annotated = draw_pose_overlay(frame, pose)
+    assert np.array_equal(frame, baseline)
+    assert annotated.shape == frame.shape
+    assert int(annotated.sum()) > 0
+
+
+def test_precheck_centering_scale_bounds_and_optional_aruco():
+    bright = np.full((480, 640, 3), 130, dtype=np.uint8)
+    checker = PreTestChecker(require_aruco=False)
+
+    ready = checker.evaluate(bright, _full_body_pose(), aruco_detected=None)
+    assert ready.ready is True
+    assert ready.aruco_visible is None
+    assert len(ready.messages) >= 1
+
+    off_center = checker.evaluate(bright, _full_body_pose(hip_x=0.15))
+    assert off_center.ready is False
+    assert off_center.centered is False
+    assert any("tengah" in msg.lower() for msg in off_center.messages)
+
+    too_far = checker.evaluate(bright, _full_body_pose(head_y=0.35, ankle_y=0.65))
+    assert too_far.ready is False
+    assert too_far.scale_ok is False
+    assert any("jauh" in msg.lower() or "dekat" in msg.lower() for msg in too_far.messages)
+
+    too_close = checker.evaluate(bright, _full_body_pose(head_y=0.03, ankle_y=0.97))
+    assert too_close.ready is False
+    assert too_close.scale_ok is False
+    assert any("mundur" in msg.lower() or "dekat" in msg.lower() for msg in too_close.messages)
+
+    missing_pose = checker.evaluate(bright, None)
+    assert missing_pose.ready is False
+    assert missing_pose.full_body_visible is False
+    assert missing_pose.centered is False
+    assert missing_pose.scale_ok is False
+    assert len(missing_pose.messages) >= 1
