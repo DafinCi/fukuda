@@ -1,3 +1,10 @@
 .agents
 .worktrees/
 .superpowers/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+dist/
+build/

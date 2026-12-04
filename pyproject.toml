@@ -1,0 +1,24 @@
+[project]
+name = "fukuda-fst"
+version = "0.1.0"
+description = "Fukuda Stepping Test (FST) Windows desktop application"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "PySide6>=6.7",
+    "opencv-contrib-python>=4.10",
+    "mediapipe>=0.10.14",
+    "numpy>=1.26",
+    "openpyxl>=3.1",
+    "bleak>=0.22",
+    "pyserial>=3.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-qt>=4.4",
+    "fpdf2>=2.8",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
