@@ -1,0 +1,72 @@
+========================================================================
+PANDUAN PENGGUNA — FUKUDA STEPPING TEST (FST) DESKTOP (WINDOWS)
+========================================================================
+Aplikasi ini berjalan 100% offline (tanpa Python, tanpa Git, tanpa internet).
+
+1. CARA INSTAL PERTAMA KALI (1x SAJA)
+------------------------------------------------------------------------
+a. Ekstrak file `FukudaFST-Full.zip` ke `C:\` (klik kanan -> Extract All...
+   -> isi tujuan `C:\`).
+   Di dalam zip sudah ada folder `FukudaFST/`, sehingga hasilnya menjadi:
+   `C:\FukudaFST\Mulai_Fukuda_FST.bat`
+   (Pastikan tidak double folder seperti `C:\FukudaFST\FukudaFST\`).
+b. Klik kanan `Mulai_Fukuda_FST.bat` -> `Send to` -> `Desktop (create shortcut)`
+   (Windows 11: klik `Show more options` terlebih dahulu).
+c. Klik ganda shortcut di Desktop untuk membuka aplikasi.
+   * Jika muncul peringatan Windows SmartScreen, klik `More info` -> `Run anyway`.
+
+2. SETUP KAMERA & LAYAR PERSIAPAN
+------------------------------------------------------------------------
+Gunakan salah satu kamera berikut (tinggi kamera ±100–120 cm, setinggi
+pinggang/dada, pastikan seluruh tubuh dari kepala/bahu hingga mata kaki masuk frame):
+- Webcam laptop (landscape 16:9)          : jarak 3,5–4,0 meter dari peserta.
+- iPhone via DroidCam / Camo USB (9:16)   : jarak 2,5–3,0 meter dari peserta.
+
+Di layar `2. Persiapan`:
+- Pilih perangkat kamera pada dropdown (klik `Refresh Kamera` bila baru mencolok HP).
+- Atur `Rotasi` (0° / 90° / 180° / 270°) sampai posisi tubuh berdiri tegak.
+- Nonaktifkan / atur `Cerminkan Horizontal (Mirror / Flip)` bila gambar
+  terbalik kanan-kiri, agar arah Kiri/Kanan sesuai sisi anatomi peserta.
+- Pastikan seluruh indikator kesiapan berwarna hijau sebelum menekan
+  `Mulai Kalibrasi` (berdiri diam 3 detik dengan dua lengan lurus ke depan).
+
+3. CARA CETAK & TEMPEL MARKER ArUco (OPSIONAL / AKURASI TINGGI)
+------------------------------------------------------------------------
+a. Buka file `app\assets\aruco_marker_14cm.pdf` lalu cetak di kertas A4.
+b. WAJIB cetak dengan skala **100% / Actual Size** (JANGAN pilih Fit to Page).
+c. Ukur garis penggaris verifikasi di kertas dengan penggaris fisik:
+   panjangnya harus tepat **5,0 cm** (ukuran kotak hitam marker: 14 x 14 cm).
+d. Potong dengan menyisakan bingkai putih minimal 1 cm di sekeliling kotak
+   hitam, lalu tempel rata dan tegak di dada atau pinggang depan peserta
+   menghadap kamera (hindari tertutup kedua lengan yang diluruskan).
+e. Di layar `2. Persiapan`, pilih mode `Kamera + ArUco (Akurasi Tinggi)`.
+
+4. CARA UPDATE KODE DARI WHATSAPP (`FukudaFST-Patch.zip`)
+------------------------------------------------------------------------
+Jika ada perbaikan/update dari tim, cukup kirim `FukudaFST-Patch.zip` (< 100 KB):
+a. Tutup aplikasi Fukuda FST terlebih dahulu.
+b. Ekstrak `FukudaFST-Patch.zip` langsung ke dalam folder `C:\FukudaFST\`
+   (BUKAN ke `C:\`), lalu pilih **Replace / Timpa** (*Replace the files in
+   the destination*) saat diminta menimpa folder `app`.
+c. AMAN: Semua data peserta & hasil tes di `data\fukuda.db`, hasil ekspor
+   CSV/Excel di `data\exports\`, folder `runtime\`, model AI, dan audio
+   tidak tersentuh maupun terhapus.
+
+Catatan Audio Aba-aba:
+File aba-aba offline (`kalibrasi.wav`, `mulai.wav`, `setengah.wav`,
+`selesai.wav`) di `app\assets\audio\*.wav` dapat diganti kapan saja dengan
+rekaman suara Bahasa Indonesia (.wav PCM) menggunakan nama file yang sama
+tanpa perlu mengubah kode aplikasi.
+
+5. TROUBLESHOOTING CEPAT
+------------------------------------------------------------------------
+- Aplikasi gagal terbuka atau mendadak keluar:
+  Klik ganda `Debug_Fukuda_FST.bat`. Layar hitam konsol akan tetap terbuka
+  agar pesan error bisa dibaca atau difoto.
+- Mengirim laporan error:
+  Kirim foto layar `Debug_Fukuda_FST.bat` bersama isi file log:
+  `data\logs\app.log`
+- Kamera tidak terdeteksi / layar hitam:
+  Tutup aplikasi lain yang memakai kamera (Zoom/OBS/Camera), pastikan kabel
+  USB/DroidCam/Camo terhubung, lalu klik `Refresh Kamera`.
+========================================================================
