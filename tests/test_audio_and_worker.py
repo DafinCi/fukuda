@@ -511,3 +511,76 @@ def test_vision_worker_calibration_failure_reverts_to_precheck_and_validates_inp
     worker.stop_worker()
     assert cam2.released is True
     assert detector2.closed is True
+
+
+def test_vision_worker_ignores_sensor_mode_change_during_calibrating_and_running(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.12)
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
+
+    # Participant stands rotated +18 deg yaw in camera_pose mode; blank frame has no ArUco marker.
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0,
+            yaw_rad=np.deg2rad(18.0),
+            tilt_rad=np.deg2rad(-5.0),
+            frame_width=f.shape[1],
+            frame_height=f.shape[0],
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    prechecks = []
+    metrics = []
+    events = []
+    summaries = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.live_metrics_updated.connect(metrics.append)
+    worker.session_event.connect(events.append)
+    worker.summary_ready.connect(summaries.append)
+
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(lambda: len(prechecks) > 0 and prechecks[-1].ready is True, timeout=4000)
+
+    # Start calibration in camera_pose, then attempt to switch sensor_mode to camera_aruco mid-CALIBRATING
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: any(m.state == "CALIBRATING" for m in metrics), timeout=4000)
+    worker.configure(0, 0, False, "camera_aruco")
+
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+
+    # Also attempt to switch sensor_mode to camera_aruco mid-RUNNING
+    running_start = len(metrics)
+    worker.configure(0, 0, False, "camera_aruco")
+    qtbot.waitUntil(lambda: len(metrics) >= running_start + 5, timeout=4000)
+
+    running_samples = [m for m in metrics[running_start:] if m.state == "RUNNING"]
+    assert len(running_samples) >= 3
+    # Must remain in calibrated camera_pose (~0 deg yaw, no ArUco fallback taint)
+    assert all(m.fallback_active is False for m in running_samples)
+    assert abs(running_samples[-1].yaw_deg) < 2.0
+    assert abs(running_samples[-1].tilt_deg) < 1.5
+
+    worker.stop_manual()
+    qtbot.waitUntil(lambda: len(summaries) == 1, timeout=4000)
+    assert summaries[0].sensor_mode == "camera_pose"
+    assert summaries[0].quality_notes == ""
+
+    # After REVIEW, a new begin_precheck atomically switches active mode & prechecker
+    precheck_count = len(prechecks)
+    worker.begin_precheck(170.0, "camera_aruco", target_steps=50)
+    qtbot.waitUntil(
+        lambda: len(prechecks) > precheck_count and prechecks[-1].aruco_visible is False,
+        timeout=4000,
+    )
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True

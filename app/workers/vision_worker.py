@@ -71,7 +71,7 @@ class VisionWorker(QThread):
         self._desired_camera_index = 0
         self._desired_rotation_deg = 0
         self._desired_mirror = False
-        self._desired_sensor_mode = "camera_pose"
+        self._active_sensor_mode = "camera_pose"
         self._last_precheck_args: tuple[float, str, int | None] | None = None
 
         self._engine = FSTSessionEngine(config)
@@ -105,7 +105,6 @@ class VisionWorker(QThread):
             self._desired_camera_index = idx
             self._desired_rotation_deg = rot
             self._desired_mirror = bool(mirror)
-            self._desired_sensor_mode = mode
             self._commands.append(("configure_mode", mode))
 
     @Slot(float, str, object)
@@ -128,7 +127,6 @@ class VisionWorker(QThread):
         resolved_target = None if target_steps is None else int(target_steps)
 
         with self._lock:
-            self._desired_sensor_mode = mode
             self._commands.append(("begin_precheck", resolved_height, mode, resolved_target))
 
     @Slot()
@@ -178,7 +176,7 @@ class VisionWorker(QThread):
                 if self._should_stop():
                     break
 
-                cam_idx, rot_deg, mirror, sensor_mode = self._snapshot_config()
+                cam_idx, rot_deg, mirror = self._snapshot_config()
 
                 if camera is None or active_camera_index != cam_idx:
                     camera_to_close = camera
@@ -218,7 +216,6 @@ class VisionWorker(QThread):
                 self._drain_commands(step_now_s)
                 if self._should_stop():
                     break
-                _, _, _, sensor_mode = self._snapshot_config()
 
                 if (
                     last_emit_s is None
@@ -228,7 +225,7 @@ class VisionWorker(QThread):
                     self.frame_ready.emit(_bgr_to_qimage(annotated))
                     last_emit_s = step_now_s
 
-                self._process_session_step(frame_bgr, pose, sensor_mode, step_now_s)
+                self._process_session_step(frame_bgr, pose, step_now_s)
 
         except Exception as exc:
             self.error_occurred.emit(f"Terjadi kesalahan pemrosesan kamera/pose: {exc}")
@@ -240,13 +237,12 @@ class VisionWorker(QThread):
     def _should_stop(self) -> bool:
         return self._stop_event.is_set() or self.isInterruptionRequested()
 
-    def _snapshot_config(self) -> tuple[int, int, bool, str]:
+    def _snapshot_config(self) -> tuple[int, int, bool]:
         with self._lock:
             return (
                 self._desired_camera_index,
                 self._desired_rotation_deg,
                 self._desired_mirror,
-                self._desired_sensor_mode,
             )
 
     def _drain_commands(self, now_s: float) -> None:
@@ -261,6 +257,9 @@ class VisionWorker(QThread):
         kind = cmd[0]
         if kind == "configure_mode":
             mode = cmd[1]
+            if self._engine.state in ("CALIBRATING", "RUNNING"):
+                return
+            self._active_sensor_mode = mode
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
             if (
                 self._engine.state == "PRECHECK"
@@ -276,6 +275,7 @@ class VisionWorker(QThread):
         if kind == "begin_precheck":
             _, height_cm, mode, target_steps = cmd
             self._last_precheck_args = (height_cm, mode, target_steps)
+            self._active_sensor_mode = mode
             self._engine.begin_precheck(height_cm, mode, target_steps)
             self._reset_providers()
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
@@ -297,8 +297,10 @@ class VisionWorker(QThread):
 
         if kind == "cancel_test":
             self._last_precheck_args = None
+            self._active_sensor_mode = "camera_pose"
             self._engine.cancel()
             self._reset_providers()
+            self._prechecker = PreTestChecker(require_aruco=False)
             idle_live, _ = self._engine.process_frame(None, None, now_s)
             self.live_metrics_updated.emit(idle_live)
 
@@ -315,13 +317,13 @@ class VisionWorker(QThread):
         self,
         frame_bgr: np.ndarray,
         pose: PoseFrame | None,
-        sensor_mode: str,
         now_s: float,
     ) -> None:
         state = self._engine.state
         if state not in ("PRECHECK", "CALIBRATING", "RUNNING"):
             return
 
+        sensor_mode = self._active_sensor_mode
         aruco_mode = sensor_mode == "camera_aruco"
         provider = self._active_provider(sensor_mode)
         orientation = provider.update(frame_bgr, pose, now_s)
