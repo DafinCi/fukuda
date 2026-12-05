@@ -1220,3 +1220,155 @@ def test_prep_screen_radio_and_checkbox_indicators_render_visibly(qtbot):
     prep.close()
 
 
+def test_prep_screen_sticky_mirror_banner_quick_flip_button_and_wrong_id(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220801")
+    win.participant_screen.name_input.setText("Budi")
+    win.participant_screen.height_input.setText("170")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    prep.aruco_radio.setChecked(True)
+    assert "kamera depan" in prep.mirror_hint_label.text().lower()
+    assert "mirror" in prep.mirror_checkbox.toolTip().lower()
+
+    mirrored_status = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=(
+            "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+            "Klik 'Aktifkan Cermin Horizontal Sekarang' atau pakai kamera belakang / matikan Mirror di DroidCam (pastikan kertas cetak tidak terbalik).",
+        ),
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+    )
+    not_found_status = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=("Marker ArUco belum terdeteksi. Pastikan kartu ArUco menghadap kamera.",),
+    )
+    detected_status = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=True,
+        ready=True,
+        messages=("Posisi tubuh, jarak, dan pencahayaan siap. Tekan Mulai Kalibrasi.",),
+    )
+    wrong_id_status = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=(
+            "Marker ArUco salah ID (terdeteksi ID 5, dibutuhkan ID 0). "
+            "Cetak ulang dari app/assets/aruco_marker_14cm.pdf.",
+        ),
+        aruco_issue="wrong_id",
+        aruco_detected_id=5,
+    )
+
+    # 1. Mirrored frame with mirror_checkbox=False -> warn pill, sticky banner, button to enable mirror
+    prep.auto_start_radio.setChecked(True)
+    worker.precheck_updated.emit(mirrored_status)
+    assert prep.aruco_status_pill.text() == "Marker ArUco: Terbalik (Mirror)"
+    assert prep.aruco_status_pill.property("statusVariant") == "warn"
+    assert prep.aruco_mirror_banner.isHidden() is False
+    assert prep.flip_mirror_button.isHidden() is False
+    assert prep.flip_mirror_button.text() == "Aktifkan Cermin Horizontal Sekarang"
+    assert prep.start_calibration_button.isEnabled() is False
+    assert prep.auto_countdown_overlay.isHidden() is True
+
+    # 2. Sticky latch: subsequent not_found frame (user leaning to click) keeps banner & button visible
+    worker.precheck_updated.emit(not_found_status)
+    assert prep.aruco_status_pill.text() == "Marker ArUco: Terbalik (Mirror)"
+    assert prep.aruco_mirror_banner.isHidden() is False
+    assert prep.flip_mirror_button.isHidden() is False
+
+    # 3. Mode Darurat enables Start while keeping mirror warning & button visible
+    prep.override_checkbox.setChecked(True)
+    assert prep.start_calibration_button.isEnabled() is True
+    assert prep.aruco_mirror_banner.isHidden() is False
+    assert prep.flip_mirror_button.isHidden() is False
+    prep.override_checkbox.setChecked(False)
+
+    # 4. Clicking quick button toggles mirror=True, clears latch, reconfigures worker & resets countdown
+    resets_before = worker.auto_start_reset_calls
+    prep.flip_mirror_button.click()
+    assert prep.mirror_checkbox.isChecked() is True
+    assert prep.aruco_mirror_banner.isHidden() is True
+    assert prep.flip_mirror_button.isHidden() is True
+    assert worker.configured_calls[-1][2:] == (True, "camera_aruco")
+    assert worker.auto_start_reset_calls > resets_before
+
+    # 5. Mirrored while mirror_checkbox=True adapts button text & turns mirror OFF on click
+    worker.precheck_updated.emit(mirrored_status)
+    assert prep.flip_mirror_button.text() == "Matikan Cermin Horizontal"
+    prep.flip_mirror_button.click()
+    assert prep.mirror_checkbox.isChecked() is False
+    assert prep.aruco_mirror_banner.isHidden() is True
+
+    # 6. Normal detection clears latched mirror warning
+    worker.precheck_updated.emit(mirrored_status)
+    worker.precheck_updated.emit(detected_status)
+    assert prep.aruco_status_pill.text() == "Marker ArUco: Terdeteksi"
+    assert prep.aruco_status_pill.property("statusVariant") == "ok"
+    assert prep.aruco_mirror_banner.isHidden() is True
+    assert prep.flip_mirror_button.isHidden() is True
+
+    # 7. Wrong ID clears mirror latch and shows Salah ID pill
+    worker.precheck_updated.emit(mirrored_status)
+    worker.precheck_updated.emit(wrong_id_status)
+    assert prep.aruco_status_pill.text() == "Marker ArUco: Salah ID (ID 5)"
+    assert prep.aruco_status_pill.property("statusVariant") == "warn"
+    assert prep.aruco_mirror_banner.isHidden() is True
+    assert prep.flip_mirror_button.isHidden() is True
+
+    # 8. Switching sensor mode, changing rotation, clicking Refresh Kamera, or reset_precheck clears latch
+    worker.precheck_updated.emit(mirrored_status)
+    prep.pose_radio.setChecked(True)
+    assert prep.aruco_mirror_banner.isHidden() is True
+    assert prep.aruco_status_pill.text() == "Marker ArUco: Opsional (Mode Pose)"
+
+    prep.aruco_radio.setChecked(True)
+    worker.precheck_updated.emit(mirrored_status)
+    prep.rotation_combo.setCurrentIndex(1)
+    assert prep.aruco_mirror_banner.isHidden() is True
+
+    worker.precheck_updated.emit(mirrored_status)
+    prep.refresh_cameras_button.click()
+    assert prep.aruco_mirror_banner.isHidden() is True
+
+    worker.precheck_updated.emit(mirrored_status)
+    prep.reset_precheck()
+    assert prep.aruco_mirror_banner.isHidden() is True
+    win.close()
+
+
+

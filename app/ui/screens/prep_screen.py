@@ -42,6 +42,8 @@ class PrepScreen(QWidget):
         self._target_steps = int(config.target_steps)
         self._participant: Participant | None = None
         self._precheck_ready = False
+        self._mirror_warning_latched = False
+        self._mirror_warning_message = ""
 
         self._build_ui()
         self._connect_signals()
@@ -133,6 +135,16 @@ class PrepScreen(QWidget):
             self.rotation_combo.addItem(f"{deg}°", deg)
 
         self.mirror_checkbox = QCheckBox("Cerminkan Horizontal (Mirror / Flip)")
+        self.mirror_checkbox.setToolTip(
+            "Centang jika feed kamera depan/DroidCam terbalik seperti cermin (mirror), "
+            "agar kartu ArUco terbaca dan arah Kiri/Kanan tetap akurat."
+        )
+        self.mirror_hint_label = QLabel(
+            "Centang jika kamera depan/DroidCam terbalik cermin "
+            "(kamera belakang biasanya tidak perlu)."
+        )
+        self.mirror_hint_label.setObjectName("MutedLabel")
+        self.mirror_hint_label.setWordWrap(True)
 
         cam_form = QFormLayout()
         cam_form.setHorizontalSpacing(10)
@@ -141,6 +153,7 @@ class PrepScreen(QWidget):
         cam_form.addRow("Rotasi:", self.rotation_combo)
         ctrl_layout.addLayout(cam_form)
         ctrl_layout.addWidget(self.mirror_checkbox)
+        ctrl_layout.addWidget(self.mirror_hint_label)
 
         sensor_title = QLabel("Mode Pelacakan Orientasi")
         sensor_title.setObjectName("SectionTitle")
@@ -201,6 +214,17 @@ class PrepScreen(QWidget):
         self.precheck_messages_label.setWordWrap(True)
         ctrl_layout.addWidget(self.precheck_messages_label)
 
+        self.aruco_mirror_banner = QLabel()
+        self.aruco_mirror_banner.setObjectName("WarningBanner")
+        self.aruco_mirror_banner.setWordWrap(True)
+        self.aruco_mirror_banner.hide()
+        ctrl_layout.addWidget(self.aruco_mirror_banner)
+
+        self.flip_mirror_button = QPushButton("Aktifkan Cermin Horizontal Sekarang")
+        self.flip_mirror_button.setProperty("role", "warning")
+        self.flip_mirror_button.hide()
+        ctrl_layout.addWidget(self.flip_mirror_button)
+
         self.override_checkbox = QCheckBox(
             "Lewati pemeriksaan otomatis (Mode Darurat)"
         )
@@ -245,12 +269,21 @@ class PrepScreen(QWidget):
         self.mirror_checkbox.toggled.connect(self._emit_camera_config)
         self.pose_radio.toggled.connect(self._on_sensor_mode_toggled)
         self.aruco_radio.toggled.connect(self._on_sensor_mode_toggled)
-        self.refresh_cameras_button.clicked.connect(self.refresh_cameras_requested.emit)
+        self.refresh_cameras_button.clicked.connect(self._on_refresh_cameras_clicked)
+        self.flip_mirror_button.clicked.connect(self._on_flip_mirror_clicked)
         self.auto_start_radio.toggled.connect(self._on_start_mode_toggled)
         self.rearm_auto_button.clicked.connect(self.rearm_auto_start_requested.emit)
         self.override_checkbox.toggled.connect(lambda _checked: self._refresh_start_button())
         self.start_calibration_button.clicked.connect(self.start_calibration_requested.emit)
         self.back_button.clicked.connect(self.back_requested.emit)
+
+    def _on_refresh_cameras_clicked(self) -> None:
+        self._clear_mirror_warning()
+        self.refresh_cameras_requested.emit()
+
+    def _on_flip_mirror_clicked(self) -> None:
+        self._clear_mirror_warning()
+        self.mirror_checkbox.setChecked(not self.mirror_checkbox.isChecked())
 
     def _on_start_mode_toggled(self, _checked: bool) -> None:
         enabled = self.is_auto_start_enabled()
@@ -261,10 +294,12 @@ class PrepScreen(QWidget):
     def _on_sensor_mode_toggled(self, checked: bool) -> None:
         if not checked:
             return
+        self._clear_mirror_warning()
         self._update_aruco_pill_visibility(None)
         self._emit_camera_config()
 
     def _emit_camera_config(self, *_args: object) -> None:
+        self._clear_mirror_warning()
         self.camera_config_changed.emit(
             self.selected_camera_index(),
             self.selected_rotation_deg(),
@@ -384,6 +419,7 @@ class PrepScreen(QWidget):
     def reset_precheck(self) -> None:
         """Reset all readiness indicators back to waiting state."""
         self._precheck_ready = False
+        self._clear_mirror_warning()
         self._set_pill(self.body_status_pill, "Seluruh Tubuh: Menunggu", "neutral")
         self._set_pill(self.center_status_pill, "Posisi di Tengah: Menunggu", "neutral")
         self._set_pill(self.scale_status_pill, "Jarak & Skala: Menunggu", "neutral")
@@ -417,7 +453,16 @@ class PrepScreen(QWidget):
             "Pencahayaan: OK" if status.lighting_ok else "Pencahayaan: Terlalu Gelap",
             "ok" if status.lighting_ok else "error",
         )
-        self._update_aruco_pill_visibility(status.aruco_visible)
+        mirror_msg = next(
+            (m for m in status.messages if "terbalik cermin" in m.lower()),
+            "",
+        )
+        self._update_aruco_pill_visibility(
+            status.aruco_visible,
+            aruco_issue=status.aruco_issue,
+            aruco_detected_id=status.aruco_detected_id,
+            mirror_message=mirror_msg,
+        )
 
         self._precheck_ready = bool(status.ready)
         if status.messages:
@@ -426,8 +471,41 @@ class PrepScreen(QWidget):
             self.precheck_messages_label.setText("Pemeriksaan siap.")
         self._refresh_start_button()
 
-    def _update_aruco_pill_visibility(self, aruco_visible: bool | None) -> None:
+    def _flip_button_label(self) -> str:
+        if self.mirror_checkbox.isChecked():
+            return "Matikan Cermin Horizontal"
+        return "Aktifkan Cermin Horizontal Sekarang"
+
+    def _show_mirror_warning(self, message: str) -> None:
+        default_msg = (
+            "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+            "Klik tombol di bawah atau pakai kamera belakang / matikan Mirror di DroidCam "
+            "(pastikan cetakan kertas tidak terbalik)."
+        )
+        resolved = message.strip() or self._mirror_warning_message or default_msg
+        self._mirror_warning_latched = True
+        self._mirror_warning_message = resolved
+        self.aruco_mirror_banner.setText(resolved)
+        self.aruco_mirror_banner.show()
+        self.flip_mirror_button.setText(self._flip_button_label())
+        self.flip_mirror_button.show()
+
+    def _clear_mirror_warning(self) -> None:
+        self._mirror_warning_latched = False
+        self._mirror_warning_message = ""
+        self.aruco_mirror_banner.hide()
+        self.aruco_mirror_banner.setText("")
+        self.flip_mirror_button.hide()
+
+    def _update_aruco_pill_visibility(
+        self,
+        aruco_visible: bool | None,
+        aruco_issue: str | None = None,
+        aruco_detected_id: int | None = None,
+        mirror_message: str = "",
+    ) -> None:
         if self.selected_sensor_mode() != "camera_aruco":
+            self._clear_mirror_warning()
             self._set_pill(
                 self.aruco_status_pill,
                 "Marker ArUco: Opsional (Mode Pose)",
@@ -436,7 +514,30 @@ class PrepScreen(QWidget):
             return
 
         if aruco_visible is True:
+            self._clear_mirror_warning()
             self._set_pill(self.aruco_status_pill, "Marker ArUco: Terdeteksi", "ok")
+        elif aruco_issue == "mirrored":
+            self._show_mirror_warning(mirror_message)
+            self._set_pill(
+                self.aruco_status_pill,
+                "Marker ArUco: Terbalik (Mirror)",
+                "warn",
+            )
+        elif aruco_issue == "wrong_id":
+            self._clear_mirror_warning()
+            pill_text = (
+                f"Marker ArUco: Salah ID (ID {aruco_detected_id})"
+                if aruco_detected_id is not None
+                else "Marker ArUco: Salah ID"
+            )
+            self._set_pill(self.aruco_status_pill, pill_text, "warn")
+        elif self._mirror_warning_latched:
+            self._show_mirror_warning(self._mirror_warning_message)
+            self._set_pill(
+                self.aruco_status_pill,
+                "Marker ArUco: Terbalik (Mirror)",
+                "warn",
+            )
         else:
             self._set_pill(self.aruco_status_pill, "Marker ArUco: Belum Terdeteksi", "error")
 
