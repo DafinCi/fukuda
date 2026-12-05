@@ -5,7 +5,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtMultimedia import QSoundEffect
 
-DEFAULT_CUE_NAMES: tuple[str, ...] = ("kalibrasi", "mulai", "setengah", "selesai")
+DEFAULT_CUE_NAMES: tuple[str, ...] = (
+    "kalibrasi",
+    "mulai",
+    "setengah",
+    "selesai",
+    "siap_beep",
+)
 
 
 class AudioCuePlayer(QObject):

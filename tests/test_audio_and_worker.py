@@ -195,6 +195,19 @@ def test_bundled_offline_assets_exist_and_are_valid_wavs(qtbot):
             rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
             assert rms > 100.0
 
+    beep_path = cfg.audio_dir / "siap_beep.wav"
+    assert beep_path.exists()
+    with wave.open(str(beep_path), "rb") as w:
+        frames = w.getnframes()
+        rate = w.getframerate()
+        assert rate == 22050
+        assert w.getsampwidth() == 2
+        assert w.getnchannels() == 1
+        assert 0.08 <= (frames / float(rate)) <= 0.30
+        pcm = np.frombuffer(w.readframes(frames), dtype="<i2")
+        rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
+        assert rms > 100.0
+
 
 def test_real_offline_pose_detector_smoke_with_bundled_model():
     cfg = load_config()
@@ -222,6 +235,8 @@ def test_audio_cue_player_safe_when_missing_or_muted(qtbot, tmp_path: Path):
 
     empty_player = AudioCuePlayer(tmp_path / "missing_audio_dir")
     assert empty_player.play("mulai") is False
+    assert empty_player.play("siap_beep") is False
+    assert player.play("siap_beep") is True
 
 
 def test_vision_worker_handles_mid_test_camera_disconnect(qtbot):
@@ -649,6 +664,125 @@ def test_vision_worker_ignores_sensor_mode_change_during_calibrating_and_running
         lambda: len(prechecks) > precheck_count and prechecks[-1].aruco_visible is False,
         timeout=4000,
     )
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True
+
+
+def test_vision_worker_auto_start_countdown_beeps_triggers_and_resets_on_reconfigure(qtbot):
+    cfg = replace(
+        load_config(),
+        auto_start_hold_s=2.08,
+        auto_start_step_out_s=0.15,
+        auto_start_stillness_ratio=0.05,
+    )
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    statuses = []
+    beeps: list[int] = []
+    triggers: list[int] = []
+    worker.auto_start_updated.connect(statuses.append)
+    worker.auto_start_beep.connect(beeps.append)
+    worker.auto_start_triggered.connect(lambda: triggers.append(1))
+
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.set_auto_start_enabled(True)
+    worker.start()
+
+    # Wait for initial countdown tick, then configure() mid-countdown -> resets cleanly
+    qtbot.waitUntil(lambda: any(s.state == "COUNTDOWN" for s in statuses), timeout=4000)
+    beep_mark = len(beeps)
+    worker.configure(0, 90, False, "camera_pose")
+    assert len(triggers) == 0
+
+    # Steady posture completes full countdown and emits [3, 2, 1] + triggers once
+    qtbot.waitUntil(lambda: len(triggers) == 1, timeout=6000)
+    assert beeps[beep_mark:] == [3, 2, 1]
+    assert statuses[-1].state == "TRIGGERED"
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True
+
+
+def test_vision_worker_disarms_auto_start_on_calibration_fail_and_cancel_until_rearm_or_step_out(qtbot):
+    cfg = replace(
+        load_config(),
+        calibration_duration_s=0.12,
+        auto_start_hold_s=0.18,
+        auto_start_step_out_s=0.15,
+        auto_start_stillness_ratio=0.05,
+    )
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
+    pose_visible = {"flag": True}
+
+    def _pose_fn(f, ts):
+        if not pose_visible["flag"]:
+            return None
+        return _standing_pose(ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0])
+
+    detector = _RecordingPoseDetector(pose_fn=_pose_fn)
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    statuses = []
+    events = []
+    triggers: list[int] = []
+    worker.auto_start_updated.connect(statuses.append)
+    worker.session_event.connect(events.append)
+    worker.auto_start_triggered.connect(lambda: triggers.append(1))
+
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.set_auto_start_enabled(True)
+    worker.start()
+
+    # Wait for first auto-trigger, then simulate failed calibration (pose disappears)
+    qtbot.waitUntil(lambda: len(triggers) == 1, timeout=4000)
+    pose_visible["flag"] = False
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_failed" in events, timeout=4000)
+
+    # Pose returns to frame while in PRECHECK -> must remain DISARMED (no infinite retry)
+    pose_visible["flag"] = True
+    qtbot.waitUntil(lambda: any(s.state == "DISARMED" for s in statuses), timeout=4000)
+    disarm_idx = len(statuses)
+    qtbot.waitUntil(lambda: len(statuses) >= disarm_idx + 8, timeout=4000)
+    assert all(s.state == "DISARMED" for s in statuses[disarm_idx:])
+    assert len(triggers) == 1
+
+    # Step-out >= 0.15s rearms hands-free -> re-entering triggers once more
+    pose_visible["flag"] = False
+    qtbot.waitUntil(lambda: statuses[-1].state == "ARMED", timeout=4000)
+    pose_visible["flag"] = True
+    qtbot.waitUntil(lambda: len(triggers) == 2, timeout=4000)
+
+    # cancel_test disarms automatically and survives begin_precheck until explicit rearm_auto_start()
+    worker.cancel_test()
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    qtbot.waitUntil(lambda: statuses[-1].state == "DISARMED", timeout=4000)
+    cancel_idx = len(statuses)
+    qtbot.waitUntil(lambda: len(statuses) >= cancel_idx + 6, timeout=4000)
+    assert all(s.state == "DISARMED" for s in statuses[cancel_idx:])
+    worker.rearm_auto_start()
+    qtbot.waitUntil(lambda: len(triggers) == 3, timeout=4000)
 
     worker.stop_worker()
     assert cam.released is True

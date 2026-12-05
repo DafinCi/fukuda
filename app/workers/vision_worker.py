@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 
 from app.config import AppConfig
+from app.core.auto_start import AutoStartTracker
 from app.core.camera import CameraStream, transform_frame
 from app.core.pose_detector import OfflinePoseDetector, draw_pose_overlay
 from app.core.precheck import PreTestChecker
@@ -32,6 +33,9 @@ class VisionWorker(QThread):
 
     frame_ready = Signal(QImage)
     precheck_updated = Signal(object)
+    auto_start_updated = Signal(object)
+    auto_start_beep = Signal(int)
+    auto_start_triggered = Signal()
     live_metrics_updated = Signal(object)
     session_event = Signal(str)
     summary_ready = Signal(object)
@@ -75,6 +79,11 @@ class VisionWorker(QThread):
         self._last_precheck_args: tuple[float, str, int | None] | None = None
 
         self._engine = FSTSessionEngine(config)
+        self._auto_start = AutoStartTracker(
+            hold_duration_s=config.auto_start_hold_s,
+            step_out_duration_s=config.auto_start_step_out_s,
+            stillness_ratio=config.auto_start_stillness_ratio,
+        )
         self._pose_provider = PoseOrientationProvider()
         self._aruco_provider = ArucoOrientationProvider(
             marker_size_m=config.aruco_marker_size_m
@@ -146,6 +155,30 @@ class VisionWorker(QThread):
         """Thread-safely cancel any active session and return engine to IDLE."""
         with self._lock:
             self._commands.append(("cancel_test",))
+
+    @Slot(bool)
+    def set_auto_start_enabled(self, enabled: bool) -> None:
+        """Thread-safely toggle optional hands-free auto-start calibration mode."""
+        with self._lock:
+            self._commands.append(("auto_start_enabled", bool(enabled)))
+
+    @Slot(str)
+    def disarm_auto_start(self, reason: str = "") -> None:
+        """Thread-safely pause auto-start until step-out recovery or explicit rearm."""
+        with self._lock:
+            self._commands.append(("auto_start_disarm", str(reason)))
+
+    @Slot()
+    def rearm_auto_start(self) -> None:
+        """Thread-safely rearm auto-start calibration when enabled."""
+        with self._lock:
+            self._commands.append(("auto_start_rearm",))
+
+    @Slot()
+    def reset_auto_start_countdown(self) -> None:
+        """Thread-safely reset any active auto-start countdown (preserving DISARMED)."""
+        with self._lock:
+            self._commands.append(("auto_start_reset",))
 
     @Slot()
     def stop_worker(self, timeout_ms: int = 3000) -> None:
@@ -259,6 +292,7 @@ class VisionWorker(QThread):
             mode = cmd[1]
             if self._engine.state in ("CALIBRATING", "RUNNING"):
                 return
+            self._auto_start.reset_countdown()
             self._active_sensor_mode = mode
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
             if (
@@ -277,12 +311,14 @@ class VisionWorker(QThread):
             self._last_precheck_args = (height_cm, mode, target_steps)
             self._active_sensor_mode = mode
             self._engine.begin_precheck(height_cm, mode, target_steps)
+            self._auto_start.reset_countdown()
             self._reset_providers()
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
             return
 
         if kind == "start_calibration":
             if self._engine.state in ("PRECHECK", "CALIBRATING"):
+                self._auto_start.reset_countdown()
                 self._reset_providers()
                 self._engine.start_calibration(now_s)
             return
@@ -299,10 +335,30 @@ class VisionWorker(QThread):
             self._last_precheck_args = None
             self._active_sensor_mode = "camera_pose"
             self._engine.cancel()
+            self._auto_start.disarm("Tes dibatalkan")
             self._reset_providers()
             self._prechecker = PreTestChecker(require_aruco=False)
             idle_live, _ = self._engine.process_frame(None, None, now_s)
             self.live_metrics_updated.emit(idle_live)
+            return
+
+        if kind == "auto_start_enabled":
+            self._auto_start.set_enabled(bool(cmd[1]))
+            if not self._auto_start.enabled:
+                disabled_status, _, _ = self._auto_start.update(False, None, now_s)
+                self.auto_start_updated.emit(disabled_status)
+            return
+
+        if kind == "auto_start_disarm":
+            self._auto_start.disarm(str(cmd[1]))
+            return
+
+        if kind == "auto_start_rearm":
+            self._auto_start.rearm()
+            return
+
+        if kind == "auto_start_reset":
+            self._auto_start.reset_countdown()
 
     def _reset_providers(self) -> None:
         self._pose_provider.reset()
@@ -341,6 +397,16 @@ class VisionWorker(QThread):
                 aruco_detected=aruco_detected,
             )
             self.precheck_updated.emit(status)
+            auto_status, beep_sec, should_trigger = self._auto_start.update(
+                status.ready,
+                pose,
+                now_s,
+            )
+            self.auto_start_updated.emit(auto_status)
+            if beep_sec is not None:
+                self.auto_start_beep.emit(beep_sec)
+            if should_trigger:
+                self.auto_start_triggered.emit()
             return
 
         live, event = self._engine.process_frame(
@@ -358,6 +424,7 @@ class VisionWorker(QThread):
                 )
         elif event == "calibration_failed":
             self._reset_providers()
+            self._auto_start.disarm("Kalibrasi gagal")
 
         self.live_metrics_updated.emit(live)
         if event is not None:

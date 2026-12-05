@@ -405,6 +405,8 @@ def _try_edge_tts_indonesian(audio_dir: Path) -> bool:
 def generate_audio_cues(audio_dir: Path, *, force: bool = False) -> str:
     """Generate all 4 offline cue WAVs, preferring spoken Indonesian TTS over chime fallback."""
     audio_dir.mkdir(parents=True, exist_ok=True)
+    if not force and all(_is_valid_speech_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID):
+        return "existing"
     if _try_windows_winrt_indonesian(audio_dir):
         return "winrt_id"
     if _try_windows_sapi_indonesian(audio_dir):
@@ -415,6 +417,32 @@ def generate_audio_cues(audio_dir: Path, *, force: bool = False) -> str:
         return "existing"
     _generate_chime_cues(audio_dir)
     return "chime"
+
+
+def generate_beep_cue(audio_dir: Path, *, force: bool = False) -> Path:
+    """Generate a short ~120 ms 880 Hz PCM WAV beep cue for auto-start countdown."""
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    dest = audio_dir / "siap_beep.wav"
+    if not force and _wav_stats(dest) is not None:
+        return dest
+
+    total = max(1, int(round(0.12 * _SAMPLE_RATE_HZ)))
+    fade = max(1, min(total // 4, int(round(0.010 * _SAMPLE_RATE_HZ))))
+    clean_samples: list[float] = []
+    for i in range(total):
+        t = i / _SAMPLE_RATE_HZ
+        env = 1.0
+        if i < fade:
+            env = 0.5 * (1.0 - math.cos(math.pi * i / fade))
+        elif i >= total - fade:
+            rem = total - 1 - i
+            env = 0.5 * (1.0 - math.cos(math.pi * rem / fade))
+        clean_samples.append(0.45 * env * math.sin(2.0 * math.pi * 880.0 * t))
+
+    staged = audio_dir / "siap_beep.wav.tmp"
+    _write_pcm_wav(staged, clean_samples, sample_rate=_SAMPLE_RATE_HZ)
+    staged.replace(dest)
+    return dest
 
 
 def generate_aruco_pdf(output_pdf: Path) -> Path:
@@ -587,11 +615,12 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config(REPO_ROOT)
     audio_mode = generate_audio_cues(cfg.audio_dir, force=args.force_audio)
+    beep_path = generate_beep_cue(cfg.audio_dir, force=args.force_audio)
     pdf_path = generate_aruco_pdf(cfg.assets_dir / "aruco_marker_14cm.pdf")
     downloaded = ensure_pose_landmarker_model(cfg.model_path)
 
     print(f"Audio cues generated ({audio_mode}): {cfg.audio_dir}")
-    for name in CUE_PHRASES_ID:
+    for name in (*CUE_PHRASES_ID, "siap_beep"):
         wav_path = cfg.audio_dir / f"{name}.wav"
         stats = _wav_stats(wav_path)
         if stats is not None:
@@ -600,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"  - {wav_path.name}: {wav_path.stat().st_size} bytes, "
                 f"{rate} Hz mono 16-bit PCM, {dur_s:.2f}s (peak={peak}, rms={rms:.1f})"
             )
+    print(f"Beep cue ready: {beep_path} ({beep_path.stat().st_size} bytes)")
     print(f"ArUco PDF generated: {pdf_path} ({pdf_path.stat().st_size} bytes)")
     model_status = "downloaded" if downloaded else "already present"
     print(f"Pose model ({model_status}): {cfg.model_path} ({cfg.model_path.stat().st_size} bytes)")
