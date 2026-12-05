@@ -66,10 +66,12 @@ class AutoStartTracker:
         hold_duration_s: float = 3.0,
         step_out_duration_s: float = 1.0,
         stillness_ratio: float = 0.04,
+        settle_duration_s: float = 0.4,
     ) -> None:
         hold = float(hold_duration_s)
         step_out = float(step_out_duration_s)
         ratio = float(stillness_ratio)
+        settle = float(settle_duration_s)
         if not math.isfinite(hold) or hold <= 0.0:
             raise ValueError(
                 f"hold_duration_s must be positive and finite, got {hold_duration_s!r}"
@@ -82,14 +84,24 @@ class AutoStartTracker:
             raise ValueError(
                 f"stillness_ratio must be positive and finite, got {stillness_ratio!r}"
             )
+        if not math.isfinite(settle) or settle < 0.0:
+            raise ValueError(
+                f"settle_duration_s must be non-negative and finite, got {settle_duration_s!r}"
+            )
 
         self.hold_duration_s = hold
         self.step_out_duration_s = step_out
         self.stillness_ratio = ratio
+        self.settle_duration_s = settle
 
         self._enabled = False
+        self._paused = False
         self._state = "DISABLED"
         self._disarm_reason = ""
+        self._settle_start_s: float | None = None
+        self._settle_x: float | None = None
+        self._settle_y: float | None = None
+        self._settle_span: float | None = None
         self._countdown_start_s: float | None = None
         self._anchor_x: float | None = None
         self._anchor_y: float | None = None
@@ -108,11 +120,25 @@ class AutoStartTracker:
         return self._state
 
     def _clear_countdown(self) -> None:
+        self._settle_start_s = None
+        self._settle_x = None
+        self._settle_y = None
+        self._settle_span = None
         self._countdown_start_s = None
         self._anchor_x = None
         self._anchor_y = None
         self._anchor_span = None
         self._last_beep_sec = None
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause or resume auto-start evaluation without erasing DISARMED state/reason."""
+        target = bool(paused)
+        self._paused = target
+        if target:
+            self._clear_countdown()
+            self._step_out_start_s = None
+            if self._enabled and self._state in ("COUNTDOWN", "TRIGGERED"):
+                self._state = "ARMED"
 
     def set_enabled(self, enabled: bool) -> None:
         """Enable or disable auto-start mode while preserving an existing disarm when re-sent."""
@@ -212,6 +238,39 @@ class AutoStartTracker:
                 False,
             )
 
+        if self._paused:
+            if self._state == "DISARMED":
+                reason_prefix = f"{self._disarm_reason}. " if self._disarm_reason else ""
+                return (
+                    AutoStartStatus(
+                        mode="auto",
+                        state="DISARMED",
+                        remaining_s=0.0,
+                        countdown_sec=None,
+                        is_still=True,
+                        step_out_remaining_s=self.step_out_duration_s,
+                        message=(
+                            f"{reason_prefix}Auto-start dijeda. Melangkah keluar frame ≥1 detik "
+                            "atau klik 'Aktifkan Auto-Start Lagi'."
+                        ),
+                    ),
+                    None,
+                    False,
+                )
+            return (
+                AutoStartStatus(
+                    mode="auto",
+                    state="ARMED",
+                    remaining_s=self.hold_duration_s,
+                    countdown_sec=None,
+                    is_still=True,
+                    step_out_remaining_s=0.0,
+                    message="Auto-start dijeda sementara.",
+                ),
+                None,
+                False,
+            )
+
         if self._state == "DISARMED":
             if not precheck_ready:
                 if self._step_out_start_s is None:
@@ -289,6 +348,63 @@ class AutoStartTracker:
 
         cx, cy, body_span = geometry
         if self._state == "ARMED" or self._countdown_start_s is None:
+            if self.settle_duration_s > _TIME_EPSILON_S:
+                if self._settle_start_s is None:
+                    self._settle_start_s = now
+                    self._settle_x = cx
+                    self._settle_y = cy
+                    self._settle_span = body_span
+                    return (
+                        AutoStartStatus(
+                            mode="auto",
+                            state="ARMED",
+                            remaining_s=self.hold_duration_s,
+                            countdown_sec=None,
+                            is_still=True,
+                            step_out_remaining_s=0.0,
+                            message="Posisi terdeteksi. Berdiri diam sebentar untuk mulai hitung mundur...",
+                        ),
+                        None,
+                        False,
+                    )
+
+                assert self._settle_x is not None and self._settle_y is not None
+                settle_ref_span = max(_MIN_BODY_SPAN_NORM, self._settle_span or body_span)
+                settle_disp = math.hypot(cx - self._settle_x, cy - self._settle_y) / settle_ref_span
+                if settle_disp > self.stillness_ratio:
+                    self._settle_start_s = now
+                    self._settle_x = cx
+                    self._settle_y = cy
+                    self._settle_span = body_span
+                    return (
+                        AutoStartStatus(
+                            mode="auto",
+                            state="ARMED",
+                            remaining_s=self.hold_duration_s,
+                            countdown_sec=None,
+                            is_still=False,
+                            step_out_remaining_s=0.0,
+                            message="Terdeteksi gerakan. Berdiri diam stabil untuk mulai otomatis.",
+                        ),
+                        None,
+                        False,
+                    )
+
+                if (now - self._settle_start_s) < self.settle_duration_s - _TIME_EPSILON_S:
+                    return (
+                        AutoStartStatus(
+                            mode="auto",
+                            state="ARMED",
+                            remaining_s=self.hold_duration_s,
+                            countdown_sec=None,
+                            is_still=True,
+                            step_out_remaining_s=0.0,
+                            message="Posisi terdeteksi. Berdiri diam sebentar untuk mulai hitung mundur...",
+                        ),
+                        None,
+                        False,
+                    )
+
             self._state = "COUNTDOWN"
             self._countdown_start_s = now
             self._anchor_x = cx

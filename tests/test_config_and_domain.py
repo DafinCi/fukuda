@@ -36,6 +36,7 @@ def test_load_config_defaults_and_separated_data_dir(tmp_path: Path):
     assert cfg.aruco_marker_size_m == 0.14
     assert cfg.enable_imu_ui is False
     assert cfg.auto_start_hold_s == 3.0
+    assert cfg.auto_start_settle_s == 0.4
     assert cfg.auto_start_step_out_s == 1.0
     assert cfg.auto_start_stillness_ratio == 0.04
 

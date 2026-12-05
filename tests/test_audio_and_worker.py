@@ -787,3 +787,53 @@ def test_vision_worker_disarms_auto_start_on_calibration_fail_and_cancel_until_r
     worker.stop_worker()
     assert cam.released is True
     assert detector.closed is True
+
+
+def test_vision_worker_set_auto_start_paused_preserves_disarm_and_freezes_step_out(qtbot):
+    cfg = replace(
+        load_config(),
+        auto_start_hold_s=0.18,
+        auto_start_step_out_s=0.12,
+        auto_start_stillness_ratio=0.05,
+    )
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
+    pose_visible = {"flag": False}
+
+    def _pose_fn(f, ts):
+        if not pose_visible["flag"]:
+            return None
+        return _standing_pose(ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0])
+
+    detector = _RecordingPoseDetector(pose_fn=_pose_fn)
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    statuses = []
+    triggers: list[int] = []
+    worker.auto_start_updated.connect(statuses.append)
+    worker.auto_start_triggered.connect(lambda: triggers.append(1))
+
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.set_auto_start_enabled(True)
+    worker.disarm_auto_start("Tes dibatalkan")
+    worker.set_auto_start_paused(True)
+    worker.start()
+
+    qtbot.waitUntil(lambda: len(statuses) >= 12, timeout=4000)
+    assert all(s.state == "DISARMED" for s in statuses)
+    assert len(triggers) == 0
+
+    worker.set_auto_start_paused(False)
+    pose_visible["flag"] = True
+    qtbot.waitUntil(lambda: len(statuses) >= 18, timeout=4000)
+    assert statuses[-1].state == "DISARMED"
+    assert len(triggers) == 0
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True

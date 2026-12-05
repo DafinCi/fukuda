@@ -83,6 +83,7 @@ class VisionWorker(QThread):
             hold_duration_s=config.auto_start_hold_s,
             step_out_duration_s=config.auto_start_step_out_s,
             stillness_ratio=config.auto_start_stillness_ratio,
+            settle_duration_s=config.auto_start_settle_s,
         )
         self._pose_provider = PoseOrientationProvider()
         self._aruco_provider = ArucoOrientationProvider(
@@ -179,6 +180,12 @@ class VisionWorker(QThread):
         """Thread-safely reset any active auto-start countdown (preserving DISARMED)."""
         with self._lock:
             self._commands.append(("auto_start_reset",))
+
+    @Slot(bool)
+    def set_auto_start_paused(self, paused: bool) -> None:
+        """Thread-safely pause or resume auto-start without touching DISARMED state."""
+        with self._lock:
+            self._commands.append(("auto_start_paused", bool(paused)))
 
     @Slot()
     def stop_worker(self, timeout_ms: int = 3000) -> None:
@@ -359,6 +366,10 @@ class VisionWorker(QThread):
 
         if kind == "auto_start_reset":
             self._auto_start.reset_countdown()
+            return
+
+        if kind == "auto_start_paused":
+            self._auto_start.set_paused(bool(cmd[1]))
 
     def _reset_providers(self) -> None:
         self._pose_provider.reset()

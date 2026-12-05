@@ -48,12 +48,13 @@ def test_auto_start_countdown_beeps_once_per_second_and_triggers_once():
         hold_duration_s=3.0,
         step_out_duration_s=1.0,
         stillness_ratio=0.04,
+        settle_duration_s=0.4,
     )
     tracker.set_enabled(True)
     beeps: list[int] = []
     triggers: list[tuple[float, str]] = []
-    # Micro-sway (0.004) must NOT reset countdown
-    for i in range(36):
+    # Micro-sway (0.004) passes 0.4s settle + 3.0s countdown -> triggers at >= 3.4s
+    for i in range(40):
         t = i * 0.1
         sway = 0.004 if i % 2 == 0 else -0.004
         status, beep, fired = tracker.update(True, _pose(t, shift_x=sway), t)
@@ -63,13 +64,47 @@ def test_auto_start_countdown_beeps_once_per_second_and_triggers_once():
             triggers.append((t, status.state))
     assert beeps == [3, 2, 1]
     assert len(triggers) == 1
-    assert triggers[0][0] >= 3.0 and triggers[0][1] == "TRIGGERED"
+    assert triggers[0][0] >= 3.4 and triggers[0][1] == "TRIGGERED"
+
+
+def test_auto_start_settle_guard_prevents_rapid_beep_spam_while_walking_into_stance():
+    tracker = AutoStartTracker(
+        hold_duration_s=3.0,
+        stillness_ratio=0.04,
+        settle_duration_s=0.4,
+    )
+    tracker.set_enabled(True)
+    beeps: list[int] = []
+    # Walking/turning across 10 frames with precheck_ready=True -> ZERO beep 3 spam!
+    for i in range(10):
+        t = i * 0.1
+        st, beep, fired = tracker.update(True, _pose(t, shift_x=i * 0.05), t)
+        if beep is not None:
+            beeps.append(beep)
+        assert fired is False
+        assert st.state == "ARMED"
+    assert beeps == []
+
+    # Plant feet at final stance (shift_x=0.50) from t=1.0:
+    # t=1.0..1.3 (< 0.4s) remain ARMED with 0 beeps; t=1.4 completes 0.4s settle -> COUNTDOWN + beep 3
+    for i in range(4):
+        t = 1.0 + i * 0.1
+        st, beep, fired = tracker.update(True, _pose(t, shift_x=0.50), t)
+        assert st.state == "ARMED" and beep is None and fired is False
+
+    st_cd, beep_cd, fired_cd = tracker.update(True, _pose(1.4, shift_x=0.50), 1.4)
+    assert st_cd.state == "COUNTDOWN" and beep_cd == 3 and fired_cd is False
 
 
 def test_auto_start_resets_when_participant_walks_or_precheck_fails():
-    tracker = AutoStartTracker(hold_duration_s=3.0, stillness_ratio=0.04)
+    tracker = AutoStartTracker(
+        hold_duration_s=3.0,
+        stillness_ratio=0.04,
+        settle_duration_s=0.4,
+    )
     tracker.set_enabled(True)
     tracker.update(True, _pose(0.0), 0.0)
+    tracker.update(True, _pose(0.45), 0.45)
     status, _, _ = tracker.update(True, _pose(1.5), 1.5)
     assert status.state == "COUNTDOWN"
     assert status.countdown_sec == 2
@@ -80,8 +115,9 @@ def test_auto_start_resets_when_participant_walks_or_precheck_fails():
     assert moved.is_still is False
     assert beep is None and fired is False
 
-    # Re-stabilizes, then precheck becomes False -> resets back to ARMED
+    # Re-stabilizes for >= 0.4s, then precheck becomes False -> resets back to ARMED
     tracker.update(True, _pose(2.0), 2.0)
+    tracker.update(True, _pose(2.45), 2.45)
     st2, _, _ = tracker.update(True, _pose(3.0), 3.0)
     assert st2.state == "COUNTDOWN"
     not_ready, beep2, fired2 = tracker.update(False, _pose(3.1), 3.1)
@@ -137,20 +173,50 @@ def test_disarm_preservation_invariants_and_manual_rearm():
 
 
 def test_torso_fallback_span_and_non_finite_timestamp_safety():
-    tracker = AutoStartTracker(hold_duration_s=2.0, stillness_ratio=0.04)
+    tracker = AutoStartTracker(
+        hold_duration_s=2.0,
+        stillness_ratio=0.04,
+        settle_duration_s=0.4,
+    )
     tracker.set_enabled(True)
 
     # Non-finite timestamp does not crash or start countdown
     bad_st, bad_beep, bad_fired = tracker.update(True, _pose(0.0), math.nan)
     assert bad_st.state == "ARMED" and bad_beep is None and bad_fired is False
 
-    # Without ankles, torso span fallback (~0.24 * 3 = 0.72) still supports stillness & trigger
-    st0, b0, f0 = tracker.update(True, _pose(1.0, include_ankles=False), 1.0)
+    # Without ankles, torso span fallback (~0.24 * 3 = 0.72) completes 0.4s settle then 2.0s countdown
+    st_settle, b_settle, f_settle = tracker.update(True, _pose(1.0, include_ankles=False), 1.0)
+    assert st_settle.state == "ARMED" and b_settle is None and f_settle is False
+    st0, b0, f0 = tracker.update(True, _pose(1.45, include_ankles=False), 1.45)
     assert st0.state == "COUNTDOWN" and b0 == 2 and f0 is False
-    st1, b1, f1 = tracker.update(True, _pose(2.1, include_ankles=False), 2.1)
+    st1, b1, f1 = tracker.update(True, _pose(2.5, include_ankles=False), 2.5)
     assert st1.state == "COUNTDOWN" and b1 == 1 and f1 is False
-    st2, _, f2 = tracker.update(True, _pose(3.05, include_ankles=False), 3.05)
+    st2, _, f2 = tracker.update(True, _pose(3.5, include_ankles=False), 3.5)
     assert st2.state == "TRIGGERED" and f2 is True
+
+
+def test_auto_start_pause_preserves_disarmed_reason_and_blocks_countdown():
+    tracker = AutoStartTracker(
+        hold_duration_s=3.0,
+        step_out_duration_s=1.0,
+        settle_duration_s=0.4,
+    )
+    tracker.set_enabled(True)
+    tracker.disarm("Kalibrasi gagal")
+    st_before, _, _ = tracker.update(True, _pose(0.0), 0.0)
+    expected_msg = st_before.message
+
+    # Pausing while DISARMED freezes step-out and keeps DISARMED + exact reason untouched
+    tracker.set_paused(True)
+    st_paused1, _, _ = tracker.update(False, None, 0.5)
+    st_paused2, _, _ = tracker.update(False, None, 3.0)
+    assert st_paused1.state == "DISARMED" and st_paused2.state == "DISARMED"
+
+    tracker.set_paused(False)
+    st_after, _, _ = tracker.update(True, _pose(3.5), 3.5)
+    assert st_after.state == "DISARMED"
+    assert st_after.message == expected_msg
+    assert st_after.message.count("Auto-start dijeda") == 1
 
 
 def test_auto_start_status_is_frozen():

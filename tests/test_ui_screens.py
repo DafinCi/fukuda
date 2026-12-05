@@ -83,6 +83,7 @@ class _FakeVisionWorker(QObject):
         self.manual_stop_calls = 0
         self.cancel_calls = 0
         self.auto_start_enabled_calls: list[bool] = []
+        self.auto_start_paused_calls: list[bool] = []
         self.disarm_calls: list[str] = []
         self.rearm_calls = 0
         self.auto_start_reset_calls = 0
@@ -135,6 +136,9 @@ class _FakeVisionWorker(QObject):
 
     def reset_auto_start_countdown(self) -> None:
         self.auto_start_reset_calls += 1
+
+    def set_auto_start_paused(self, paused: bool) -> None:
+        self.auto_start_paused_calls.append(bool(paused))
 
 
 def test_video_canvas_handles_both_16_9_and_9_16_frames(qtbot):
@@ -945,16 +949,18 @@ def test_auto_start_respects_mode_darurat_and_ignores_stale_or_out_of_context_tr
 
     def _fake_settings_exec(dlg_self):
         assert win._settings_open is True
+        assert worker.auto_start_paused_calls[-1] is True
         worker.auto_start_triggered.emit()  # ignored while modal SettingsDialog is open
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(SettingsDialog, "exec", _fake_settings_exec)
-    reset_before_dlg = worker.auto_start_reset_calls
+    enabled_len_before = len(worker.auto_start_enabled_calls)
     win.open_settings_dialog()
     assert win._settings_open is False
     assert worker.calibration_calls == 0
-    assert worker.auto_start_reset_calls > reset_before_dlg
-    assert worker.auto_start_enabled_calls[-1] is True
+    assert worker.auto_start_paused_calls[-2:] == [True, False]
+    # SettingsDialog MUST pause without toggling set_auto_start_enabled
+    assert len(worker.auto_start_enabled_calls) == enabled_len_before
 
     # Camera/rotation/mirror edits reset countdown cleanly
     reset_before_rot = worker.auto_start_reset_calls
@@ -1062,5 +1068,74 @@ def test_auto_start_disarms_on_fail_cancel_discard_and_rearms_via_button_or_save
     rearm_before_save = worker.rearm_calls
     win.review_screen.save_button.click()
     assert worker.rearm_calls == rearm_before_save + 1
+    win.close()
+
+
+def test_open_settings_dialog_preserves_disarmed_and_hides_countdown_overlay(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    from app.core.auto_start import AutoStartTracker
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220704")
+    win.participant_screen.name_input.setText("Lina")
+    win.participant_screen.height_input.setText("163")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    prep.auto_start_radio.setChecked(True)
+
+    # Countdown overlay visible before Settings opens must hide while modal dialog runs
+    worker.auto_start_updated.emit(
+        AutoStartStatus(
+            mode="auto",
+            state="COUNTDOWN",
+            remaining_s=2.5,
+            countdown_sec=3,
+            is_still=True,
+            step_out_remaining_s=0.0,
+            message="Kalibrasi otomatis dalam 3...",
+        )
+    )
+    assert prep.auto_countdown_overlay.isHidden() is False
+
+    tracker = AutoStartTracker(hold_duration_s=3.0, step_out_duration_s=1.0, settle_duration_s=0.4)
+    tracker.set_enabled(True)
+    tracker.disarm("Kalibrasi gagal")
+    st_disarmed, _, _ = tracker.update(True, None, 0.0)
+    worker.auto_start_updated.emit(st_disarmed)
+    assert prep.auto_disarmed_banner.isHidden() is False
+    initial_banner = prep.auto_disarmed_banner.text()
+
+    disarm_len_before = len(worker.disarm_calls)
+    overlays_hidden_inside: list[bool] = []
+
+    def _fake_exec(dlg_self):
+        overlays_hidden_inside.append(prep.auto_countdown_overlay.isHidden())
+        tracker.set_paused(True)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SettingsDialog, "exec", _fake_exec)
+    win.open_settings_dialog()
+    assert overlays_hidden_inside == [True]
+    assert len(worker.disarm_calls) == disarm_len_before  # did NOT re-disarm by scraping UI text!
+    tracker.set_paused(False)
+    st_after, _, _ = tracker.update(True, None, 1.0)
+    worker.auto_start_updated.emit(st_after)
+    assert prep.auto_disarmed_banner.text() == initial_banner
+    assert prep.auto_disarmed_banner.text().count("Auto-start dijeda") == 1
     win.close()
 

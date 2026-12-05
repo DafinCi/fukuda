@@ -407,12 +407,11 @@ class MainWindow(QMainWindow):
 
     def open_settings_dialog(self) -> None:
         """Open Settings dialog to adjust target_steps and audio mute."""
-        was_disarmed = not self.prep_screen.auto_disarmed_banner.isHidden()
-        disarm_text = self.prep_screen.auto_disarmed_banner.text()
         self._settings_open = True
+        self.prep_screen.auto_countdown_overlay.hide()
+        self.prep_screen.auto_countdown_overlay.setText("")
         if self.worker is not None:
-            self.worker.reset_auto_start_countdown()
-            self.worker.set_auto_start_enabled(False)
+            self.worker.set_auto_start_paused(True)
         try:
             dialog = SettingsDialog(
                 target_steps=self.target_steps,
@@ -424,11 +423,8 @@ class MainWindow(QMainWindow):
                 self.mute_button.setChecked(dialog.mute_checkbox.isChecked())
         finally:
             self._settings_open = False
-            if self.worker is not None and self.stacked_widget.currentWidget() is self.prep_screen:
-                self.worker.set_auto_start_enabled(self._effective_auto_start_enabled())
-                self.worker.reset_auto_start_countdown()
-                if was_disarmed and self._effective_auto_start_enabled():
-                    self.worker.disarm_auto_start(disarm_text)
+            if self.worker is not None:
+                self.worker.set_auto_start_paused(False)
 
     def _on_nav_test_clicked(self) -> None:
         self._update_nav_state()
