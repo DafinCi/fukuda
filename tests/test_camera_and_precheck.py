@@ -273,3 +273,68 @@ def test_precheck_centering_scale_bounds_and_optional_aruco():
     assert missing_pose.centered is False
     assert missing_pose.scale_ok is False
     assert len(missing_pose.messages) >= 1
+
+
+def test_precheck_reports_mirrored_and_wrong_id_aruco_messages():
+    frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    pose = _full_body_pose()
+    checker = PreTestChecker(require_aruco=True)
+
+    # Mirrored with mirror_enabled=False -> advises enabling mirror / rear camera
+    st_mir_off = checker.evaluate(
+        frame,
+        pose,
+        aruco_detected=False,
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+        mirror_enabled=False,
+    )
+    assert st_mir_off.ready is False
+    assert st_mir_off.aruco_visible is False
+    assert st_mir_off.aruco_issue == "mirrored"
+    assert st_mir_off.aruco_detected_id == 0
+    assert any(
+        "terbalik cermin" in m.lower() and "aktifkan cermin horizontal" in m.lower()
+        for m in st_mir_off.messages
+    )
+
+    # Mirrored with mirror_enabled=True -> advises disabling mirror
+    st_mir_on = checker.evaluate(
+        frame,
+        pose,
+        aruco_detected=False,
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+        mirror_enabled=True,
+    )
+    assert st_mir_on.ready is False
+    assert st_mir_on.aruco_issue == "mirrored"
+    assert any("matikan cermin horizontal" in m.lower() for m in st_mir_on.messages)
+
+    # Wrong ID -> reports detected ID vs expected ID 0
+    st_wrong = checker.evaluate(
+        frame,
+        pose,
+        aruco_detected=False,
+        aruco_issue="wrong_id",
+        aruco_detected_id=5,
+        expected_aruco_id=0,
+    )
+    assert st_wrong.ready is False
+    assert st_wrong.aruco_visible is False
+    assert st_wrong.aruco_issue == "wrong_id"
+    assert st_wrong.aruco_detected_id == 5
+    assert any(
+        "ID 5" in m and "ID 0" in m and "aruco_marker_14cm.pdf" in m
+        for m in st_wrong.messages
+    )
+
+    # Pose mode (require_aruco=False) ignores aruco_issue and stays ready
+    pose_checker = PreTestChecker(require_aruco=False)
+    st_pose = pose_checker.evaluate(
+        frame, pose, aruco_detected=None, aruco_issue="mirrored", aruco_detected_id=0
+    )
+    assert st_pose.ready is True
+    assert st_pose.aruco_issue is None
+    assert st_pose.aruco_detected_id is None
+

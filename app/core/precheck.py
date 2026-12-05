@@ -42,6 +42,11 @@ class PreTestChecker:
         frame_bgr: np.ndarray,
         pose: PoseFrame | None,
         aruco_detected: bool | None = None,
+        *,
+        aruco_issue: str | None = None,
+        aruco_detected_id: int | None = None,
+        expected_aruco_id: int = 0,
+        mirror_enabled: bool = False,
     ) -> PrecheckStatus:
         """Check whether lighting, body framing, scale, and ArUco marker are ready."""
         messages: list[str] = []
@@ -79,13 +84,23 @@ class PreTestChecker:
         if self.require_aruco:
             aruco_visible: bool | None = aruco_detected is True
             aruco_ok = aruco_visible
+            resolved_issue: str | None = None
+            resolved_id: int | None = (
+                int(aruco_detected_id) if aruco_detected_id is not None else None
+            )
             if not aruco_ok:
-                messages.append(
-                    "Marker ArUco belum terdeteksi. Pastikan kartu ArUco menghadap kamera."
+                aruco_msg, resolved_issue = _aruco_failure_guidance(
+                    aruco_issue=aruco_issue,
+                    aruco_detected_id=resolved_id,
+                    expected_aruco_id=int(expected_aruco_id),
+                    mirror_enabled=bool(mirror_enabled),
                 )
+                messages.append(aruco_msg)
         else:
             aruco_visible = aruco_detected
             aruco_ok = True
+            resolved_issue = None
+            resolved_id = None
 
         ready = full_body_visible and centered and scale_ok and lighting_ok and aruco_ok
         if ready and not messages:
@@ -101,7 +116,49 @@ class PreTestChecker:
             aruco_visible=aruco_visible,
             ready=ready,
             messages=tuple(messages),
+            aruco_issue=resolved_issue,
+            aruco_detected_id=resolved_id,
         )
+
+
+def _aruco_failure_guidance(
+    *,
+    aruco_issue: str | None,
+    aruco_detected_id: int | None,
+    expected_aruco_id: int,
+    mirror_enabled: bool,
+) -> tuple[str, str | None]:
+    """Build actionable Indonesian guidance for missing, mirrored, or wrong-ID markers."""
+    if aruco_issue == "mirrored":
+        if mirror_enabled:
+            return (
+                "Marker ArUco terdeteksi terbalik cermin saat 'Cerminkan Horizontal' aktif. "
+                "Klik 'Matikan Cermin Horizontal' agar orientasi kembali normal "
+                "(pastikan kertas cetak tidak terbalik).",
+                "mirrored",
+            )
+        return (
+            "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+            "Klik 'Aktifkan Cermin Horizontal Sekarang' atau pakai kamera belakang / "
+            "matikan Mirror di DroidCam (pastikan kertas cetak tidak terbalik).",
+            "mirrored",
+        )
+    if aruco_issue == "wrong_id":
+        if aruco_detected_id is not None:
+            return (
+                f"Marker ArUco salah ID (terdeteksi ID {aruco_detected_id}, dibutuhkan ID {expected_aruco_id}). "
+                "Cetak ulang dari app/assets/aruco_marker_14cm.pdf.",
+                "wrong_id",
+            )
+        return (
+            f"Marker ArUco salah ID (dibutuhkan ID {expected_aruco_id}). "
+            "Cetak ulang dari app/assets/aruco_marker_14cm.pdf.",
+            "wrong_id",
+        )
+    return (
+        "Marker ArUco belum terdeteksi. Pastikan kartu ArUco menghadap kamera.",
+        None,
+    )
 
 
 def _check_lighting(frame_bgr: np.ndarray | None) -> bool:

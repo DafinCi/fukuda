@@ -837,3 +837,106 @@ def test_vision_worker_set_auto_start_paused_preserves_disarm_and_freezes_step_o
     worker.stop_worker()
     assert cam.released is True
     assert detector.closed is True
+
+
+def test_vision_worker_emits_mirrored_and_wrong_id_precheck_and_skips_mirror_diag_when_running(
+    qtbot, monkeypatch
+):
+    cfg = replace(load_config(), calibration_duration_s=0.10)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+
+    def _frame_with_marker(marker_id: int, flipped: bool = False) -> np.ndarray:
+        marker = cv2.aruco.generateImageMarker(aruco_dict, marker_id, 120)
+        if flipped:
+            marker = cv2.flip(marker, 1)
+        frame = np.full((240, 320, 3), 240, dtype=np.uint8)
+        frame[60:180, 100:220] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
+        return frame
+
+    cam_mirrored = _ScriptedCamera(
+        frames=[_frame_with_marker(0, flipped=True)], loop_last=True, delay_s=0.01
+    )
+    cam_wrong_id = _ScriptedCamera(
+        frames=[_frame_with_marker(5, flipped=False)], loop_last=True, delay_s=0.01
+    )
+    cameras = {0: cam_mirrored, 1: cam_wrong_id}
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cameras[idx],
+        pose_detector_factory=lambda path: detector,
+    )
+    prechecks = []
+    events = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.session_event.connect(events.append)
+
+    observed_diag_flags: list[tuple[str, bool]] = []
+    orig_update = worker._aruco_provider.update
+
+    def _spy_update(frame_bgr, pose, timestamp_s, *, diagnose_mirror=False):
+        observed_diag_flags.append((worker._engine.state, bool(diagnose_mirror)))
+        return orig_update(
+            frame_bgr, pose, timestamp_s, diagnose_mirror=diagnose_mirror
+        )
+
+    monkeypatch.setattr(worker._aruco_provider, "update", _spy_update)
+
+    # 1. Mirrored marker with mirror=False -> aruco_issue == "mirrored", ready == False
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_aruco")
+    worker.begin_precheck(170.0, "camera_aruco", target_steps=50)
+    worker.start()
+    qtbot.waitUntil(
+        lambda: any(p.aruco_issue == "mirrored" and p.ready is False for p in prechecks),
+        timeout=4000,
+    )
+
+    # 2. Toggling mirror=True fixes mirrored feed -> ready == True, aruco_issue is None
+    worker.configure(camera_index=0, rotation_deg=0, mirror=True, sensor_mode="camera_aruco")
+    qtbot.waitUntil(
+        lambda: len(prechecks) > 0
+        and prechecks[-1].ready is True
+        and prechecks[-1].aruco_issue is None,
+        timeout=4000,
+    )
+
+    # 3. Switch to cam1 (ID 5) -> aruco_issue == "wrong_id", aruco_detected_id == 5
+    worker.configure(camera_index=1, rotation_deg=0, mirror=False, sensor_mode="camera_aruco")
+    qtbot.waitUntil(
+        lambda: any(
+            p.aruco_issue == "wrong_id" and p.aruco_detected_id == 5 for p in prechecks
+        ),
+        timeout=4000,
+    )
+
+    # 4. Switch back to cam0 with mirror=True, start calibration -> diagnose_mirror False in CALIBRATING/RUNNING
+    worker.configure(camera_index=0, rotation_deg=0, mirror=True, sensor_mode="camera_aruco")
+    qtbot.waitUntil(
+        lambda: len(prechecks) > 0
+        and prechecks[-1].ready is True
+        and prechecks[-1].aruco_visible is True,
+        timeout=4000,
+    )
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+    qtbot.waitUntil(
+        lambda: any(st == "RUNNING" for st, _ in observed_diag_flags),
+        timeout=4000,
+    )
+
+    assert any(st == "PRECHECK" and flag is True for st, flag in observed_diag_flags)
+    assert all(
+        flag is False
+        for st, flag in observed_diag_flags
+        if st in ("CALIBRATING", "RUNNING")
+    )
+
+    worker.stop_worker()
+    assert cam_mirrored.released is True
+    assert cam_wrong_id.released is True
+    assert detector.closed is True
+

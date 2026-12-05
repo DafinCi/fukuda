@@ -265,7 +265,7 @@ class VisionWorker(QThread):
                     self.frame_ready.emit(_bgr_to_qimage(annotated))
                     last_emit_s = step_now_s
 
-                self._process_session_step(frame_bgr, pose, step_now_s)
+                self._process_session_step(frame_bgr, pose, step_now_s, mirror=mirror)
 
         except Exception as exc:
             self.error_occurred.emit(f"Terjadi kesalahan pemrosesan kamera/pose: {exc}")
@@ -385,6 +385,8 @@ class VisionWorker(QThread):
         frame_bgr: np.ndarray,
         pose: PoseFrame | None,
         now_s: float,
+        *,
+        mirror: bool = False,
     ) -> None:
         state = self._engine.state
         if state not in ("PRECHECK", "CALIBRATING", "RUNNING"):
@@ -393,7 +395,15 @@ class VisionWorker(QThread):
         sensor_mode = self._active_sensor_mode
         aruco_mode = sensor_mode == "camera_aruco"
         provider = self._active_provider(sensor_mode)
-        orientation = provider.update(frame_bgr, pose, now_s)
+        if aruco_mode:
+            orientation = self._aruco_provider.update(
+                frame_bgr,
+                pose,
+                now_s,
+                diagnose_mirror=(state == "PRECHECK"),
+            )
+        else:
+            orientation = provider.update(frame_bgr, pose, now_s)
         aruco_fallback_used = bool(aruco_mode and self._aruco_provider.last_used_fallback)
         aruco_detected: bool | None = (
             (orientation is not None and not aruco_fallback_used)
@@ -402,10 +412,21 @@ class VisionWorker(QThread):
         )
 
         if state == "PRECHECK":
+            diag = self._aruco_provider.last_diagnostic if aruco_mode else "not_found"
+            aruco_issue = diag if diag in ("mirrored", "wrong_id") else None
+            aruco_detected_id = (
+                self._aruco_provider.last_detected_id
+                if aruco_issue is not None or diag == "detected"
+                else None
+            )
             status = self._prechecker.evaluate(
                 frame_bgr,
                 pose,
                 aruco_detected=aruco_detected,
+                aruco_issue=aruco_issue,
+                aruco_detected_id=aruco_detected_id,
+                expected_aruco_id=self._aruco_provider.marker_id,
+                mirror_enabled=mirror,
             )
             self.precheck_updated.emit(status)
             auto_status, beep_sec, should_trigger = self._auto_start.update(
