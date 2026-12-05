@@ -94,7 +94,7 @@ uv run --no-sync pytest -W error -v
 3. **Setup Posisi Kamera (tinggi kamera ±100–120 cm, seluruh tubuh dari kepala/bahu hingga mata kaki masuk frame):**
    - **Webcam laptop (*landscape* 16:9):** Jarak **3,5–4,0 meter** dari peserta.
    - **iPhone via DroidCam / Camo USB (*portrait* 9:16):** Jarak **2,5–3,0 meter** dari peserta.
-4. Di layar **2. Persiapan**, pilih kamera, sesuaikan **Rotasi** dan **Mirror/Flip** agar tubuh tampil tegak dan sisi kiri/kanan tidak terbalik, pastikan indikator kesiapan berwarna hijau, lalu klik **Mulai Kalibrasi** — atau pilih **`Otomatis (Tahan Diam 3 Detik)`** jika menguji sendirian (berdiri diam 3 detik sampai beep & countdown selesai; jika gagal/batal, melangkah keluar frame ≥ 1 detik atau klik **Aktifkan Auto-Start Lagi**).
+4. Di layar **2. Persiapan**, pilih kamera (**Kamera Belakang** HP disarankan saat memakai DroidCam; bila memakai kamera depan yang mirror atau webcam selfie, centang **Cerminkan Horizontal (Mirror / Flip)** agar arah Kiri/Kanan akurat dan marker ArUco terbaca — aplikasi juga otomatis menampilkan tombol cepat **`Aktifkan Cermin Horizontal Sekarang`** / diagnosis **`Salah ID`** bila terdeteksi). Pastikan seluruh indikator kesiapan berwarna hijau, lalu klik **Mulai Kalibrasi** — atau pilih **`Otomatis (Tahan Diam 3 Detik)`** jika menguji sendirian (berdiri diam 3 detik sampai beep & countdown selesai; jika gagal/batal, melangkah keluar frame ≥ 1 detik atau klik **Aktifkan Auto-Start Lagi**).
 5. **Update Kode Cepat (tanpa menghapus data tes):** Ekstrak `FukudaFST-Patch.zip` langsung ke dalam `C:\FukudaFST\` dan pilih **Replace / Timpa** (*database di `data\fukuda.db` dan `runtime\` tetap aman*).
 
 ---

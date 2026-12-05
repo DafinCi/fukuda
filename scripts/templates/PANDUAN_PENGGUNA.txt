@@ -24,9 +24,13 @@ pinggang/dada, pastikan seluruh tubuh dari kepala/bahu hingga mata kaki masuk fr
 
 Di layar `2. Persiapan`:
 - Pilih perangkat kamera pada dropdown (klik `Refresh Kamera` bila baru mencolok HP).
+  Untuk HP Android/iPhone via DroidCam, **Kamera Belakang** sangat disarankan
+  (gambar normal & lebih tajam pada jarak 2,5–3,0 m).
 - Atur `Rotasi` (0° / 90° / 180° / 270°) sampai posisi tubuh berdiri tegak.
-- Nonaktifkan / atur `Cerminkan Horizontal (Mirror / Flip)` bila gambar
-  terbalik kanan-kiri, agar arah Kiri/Kanan sesuai sisi anatomi peserta.
+- Atur `Cerminkan Horizontal (Mirror / Flip)`: **matikan/jangan centang** untuk
+  kamera belakang, atau **centang** apabila memakai **kamera depan (selfie)** /
+  feed DroidCam yang terbalik cermin agar kartu ArUco terbaca dan arah
+  Kiri/Kanan klinis sesuai sisi anatomi peserta.
 - Pastikan seluruh indikator kesiapan berwarna hijau sebelum menekan
   `Mulai Kalibrasi` (berdiri diam 3 detik dengan dua lengan lurus ke depan).
 - **Mode Mulai Kalibrasi (Opsional untuk uji coba sendirian / hands-free):**
@@ -52,6 +56,12 @@ d. Potong dengan menyisakan bingkai putih minimal 1 cm di sekeliling kotak
    hitam, lalu tempel rata dan tegak di dada atau pinggang depan peserta
    menghadap kamera (hindari tertutup kedua lengan yang diluruskan).
 e. Di layar `2. Persiapan`, pilih mode `Kamera + ArUco (Akurasi Tinggi)`.
+   * Jika indikator kuning `Marker ArUco: Terbalik (Mirror)` muncul, klik
+     tombol cepat `Aktifkan Cermin Horizontal Sekarang` (atau gunakan kamera
+     belakang / matikan Mirror di DroidCam, dan pastikan cetakan kertas tidak
+     terbalik cermin).
+   * Jika indikator kuning `Marker ArUco: Salah ID` muncul, cetak ulang
+     `app\assets\aruco_marker_14cm.pdf` (wajib DICT_4X4_50 ID `0`).
 
 4. CARA UPDATE KODE DARI WHATSAPP (`FukudaFST-Patch.zip`)
 ------------------------------------------------------------------------
@@ -81,4 +91,9 @@ file yang sama tanpa perlu mengubah kode aplikasi.
 - Kamera tidak terdeteksi / layar hitam:
   Tutup aplikasi lain yang memakai kamera (Zoom/OBS/Camera), pastikan kabel
   USB/DroidCam/Camo terhubung, lalu klik `Refresh Kamera`.
+- Marker ArUco tidak terdeteksi / muncul peringatan `Terbalik (Mirror)`:
+  Pastikan mode `Kamera + ArUco (Akurasi Tinggi)` aktif, kartu dari
+  `app\assets\aruco_marker_14cm.pdf` tidak terbalik saat dicetak, dan bila
+  menggunakan kamera depan HP/webcam yang mirror, klik tombol cepat
+  `Aktifkan Cermin Horizontal Sekarang` atau alihkan DroidCam ke Kamera Belakang.
 ========================================================================
