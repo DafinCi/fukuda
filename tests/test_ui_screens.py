@@ -1139,3 +1139,84 @@ def test_open_settings_dialog_preserves_disarmed_and_hides_countdown_overlay(
     assert prep.auto_disarmed_banner.text().count("Auto-start dijeda") == 1
     win.close()
 
+
+def test_prep_screen_radio_and_checkbox_indicators_render_visibly(qtbot):
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from app.config import load_config
+    from app.ui.screens.prep_screen import PrepScreen
+    from app.ui.styles import CLINICAL_STYLESHEET
+
+    prep = PrepScreen(load_config())
+    prep.setStyleSheet(CLINICAL_STYLESHEET)
+    prep.resize(1200, 760)
+    qtbot.addWidget(prep)
+    prep.show()
+    qtbot.waitExposed(prep)
+    QApplication.processEvents()
+
+    def _grab_pixels(widget):
+        img = (
+            widget.parentWidget()
+            .grab(widget.geometry())
+            .toImage()
+            .convertToFormat(QImage.Format.Format_ARGB32)
+        )
+        return img
+
+    def _indicator_stats(img, max_x=32):
+        teal_coords = []
+        dark_outline_count = 0
+        for y in range(img.height()):
+            for x in range(min(max_x, img.width())):
+                c = img.pixelColor(x, y)
+                r, g, b = c.red(), c.green(), c.blue()
+                if abs(r - 15) <= 25 and abs(g - 118) <= 25 and abs(b - 110) <= 25:
+                    teal_coords.append((x, y))
+                if max(r, g, b) <= 165:
+                    dark_outline_count += 1
+        return teal_coords, dark_outline_count
+
+    # 1. Background behind unchecked radio on white #Card must stay white (transparent control, not #F4F7FA bar)
+    auto_img = _grab_pixels(prep.auto_start_radio)
+    corner_bg = auto_img.pixelColor(auto_img.width() - 4, 2)
+    assert (corner_bg.red(), corner_bg.green(), corner_bg.blue()) == (255, 255, 255)
+
+    # 2. Unchecked radio and checkbox must have visible slate borders inside indicator box
+    _, auto_outline = _indicator_stats(auto_img)
+    assert auto_outline >= 15
+
+    override_unchecked_img = _grab_pixels(prep.override_checkbox)
+    _, override_outline = _indicator_stats(override_unchecked_img)
+    assert override_outline >= 15
+
+    # 3. Checked radio (manual_start_radio default) must show unmistakable #0F766E teal indicator
+    manual_img = _grab_pixels(prep.manual_start_radio)
+    manual_teal, _ = _indicator_stats(manual_img)
+    assert len(manual_teal) >= 15
+
+    # 4. Checked checkbox must show both #0F766E teal fill/accent AND visible white checkmark contrast inside it
+    prep.override_checkbox.setChecked(True)
+    QApplication.processEvents()
+    override_checked_img = _grab_pixels(prep.override_checkbox)
+    cb_teal, _ = _indicator_stats(override_checked_img)
+    assert len(cb_teal) >= 20
+    min_x = min(x for x, _ in cb_teal)
+    max_x = max(x for x, _ in cb_teal)
+    min_y = min(y for _, y in cb_teal)
+    max_y = max(y for _, y in cb_teal)
+    bright_inside = sum(
+        1
+        for y in range(min_y + 2, max(min_y + 2, max_y - 1))
+        for x in range(min_x + 2, max(min_x + 2, max_x - 1))
+        if min(
+            override_checked_img.pixelColor(x, y).red(),
+            override_checked_img.pixelColor(x, y).green(),
+            override_checked_img.pixelColor(x, y).blue(),
+        )
+        >= 230
+    )
+    assert bright_inside >= 6
+    prep.close()
+
+

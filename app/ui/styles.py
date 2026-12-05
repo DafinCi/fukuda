@@ -2,6 +2,10 @@
 
 from PySide6.QtWidgets import QWidget
 
+from app.ui.icons_rc import qInitResources
+
+qInitResources()
+
 CLINICAL_STYLESHEET = """
 QWidget {
     background-color: #F4F7FA;
@@ -193,6 +197,62 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {
     border: 2px solid #0D9488;
+}
+
+QRadioButton, QCheckBox {
+    background-color: transparent;
+    color: #0F172A;
+    spacing: 8px;
+    padding: 4px 6px;
+    border-radius: 6px;
+}
+
+QRadioButton:enabled:hover, QCheckBox:enabled:hover,
+QRadioButton:focus, QCheckBox:focus {
+    background-color: #F0FDFA;
+}
+
+QRadioButton:disabled, QCheckBox:disabled {
+    color: #94A3B8;
+}
+
+QRadioButton::indicator, QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: none;
+    background-color: transparent;
+}
+
+QRadioButton::indicator:unchecked {
+    image: url(:/icons/radio_unchecked.svg);
+}
+
+QRadioButton::indicator:unchecked:hover {
+    image: url(:/icons/radio_hover.svg);
+}
+
+QRadioButton::indicator:checked {
+    image: url(:/icons/radio_checked.svg);
+}
+
+QRadioButton::indicator:disabled, QRadioButton::indicator:checked:disabled {
+    image: url(:/icons/radio_disabled.svg);
+}
+
+QCheckBox::indicator:unchecked {
+    image: url(:/icons/check_unchecked.svg);
+}
+
+QCheckBox::indicator:unchecked:hover {
+    image: url(:/icons/check_hover.svg);
+}
+
+QCheckBox::indicator:checked {
+    image: url(:/icons/check_checked.svg);
+}
+
+QCheckBox::indicator:disabled, QCheckBox::indicator:checked:disabled {
+    image: url(:/icons/check_disabled.svg);
 }
 
 QPushButton {
