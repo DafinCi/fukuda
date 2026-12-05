@@ -284,3 +284,60 @@ def test_providers_ignore_non_finite_inputs_and_track_3m_hd_aruco():
         assert s is not None
         assert s.source == "camera_aruco"
         assert abs(s.yaw_deg - expected_yaw) < 3.0
+
+
+def test_aruco_provider_diagnoses_mirrored_wrong_id_and_skips_flip_when_disabled(monkeypatch):
+    provider = ArucoOrientationProvider(marker_size_m=0.14, marker_id=0)
+    assert provider.last_diagnostic == "not_found"
+    assert provider.last_detected_id is None
+
+    normal_id0 = _render_projected_aruco(marker_id=0, yaw_deg=0.0)
+    mirrored_id0 = cv2.flip(normal_id0, 1)
+    normal_id5 = _render_projected_aruco(marker_id=5, yaw_deg=0.0)
+    mirrored_id5 = cv2.flip(normal_id5, 1)
+
+    # 1. Normal ID 0 -> detected
+    sample_ok = provider.update(normal_id0, _pose_with_turn(), 1.0, diagnose_mirror=True)
+    assert sample_ok is not None and sample_ok.source == "camera_aruco"
+    assert provider.last_diagnostic == "detected"
+    assert provider.last_detected_id == 0
+
+    # 2. Mirrored ID 0 with diagnose_mirror=True -> never returns camera_aruco pose, reports "mirrored"
+    sample_mir = provider.update(mirrored_id0, None, 2.0, diagnose_mirror=True)
+    assert sample_mir is None
+    assert provider.last_diagnostic == "mirrored"
+    assert provider.last_detected_id == 0
+
+    # 3. Normal wrong ID 5 -> reports "wrong_id" with id=5 (no flipped pass needed)
+    sample_wrong = provider.update(normal_id5, None, 3.0, diagnose_mirror=True)
+    assert sample_wrong is None
+    assert provider.last_diagnostic == "wrong_id"
+    assert provider.last_detected_id == 5
+
+    # 4. Mirrored wrong ID 5 -> reports "wrong_id" with id=5 (NOT "mirrored")
+    sample_mir_wrong = provider.update(mirrored_id5, None, 4.0, diagnose_mirror=True)
+    assert sample_mir_wrong is None
+    assert provider.last_diagnostic == "wrong_id"
+    assert provider.last_detected_id == 5
+
+    # 5. diagnose_mirror=False (default, used during CALIBRATING/RUNNING) skips cv2.flip
+    flip_calls = []
+    orig_flip = cv2.flip
+    monkeypatch.setattr(
+        cv2,
+        "flip",
+        lambda *args, **kwargs: (flip_calls.append(1), orig_flip(*args, **kwargs))[1],
+    )
+    sample_no_diag = provider.update(mirrored_id0, None, 5.0)
+    assert sample_no_diag is None
+    assert provider.last_diagnostic == "not_found"
+    assert provider.last_detected_id is None
+    assert flip_calls == []
+
+    # 6. reset() clears diagnostic state
+    provider.update(normal_id5, None, 6.0, diagnose_mirror=False)
+    assert provider.last_diagnostic == "wrong_id"
+    provider.reset()
+    assert provider.last_diagnostic == "not_found"
+    assert provider.last_detected_id is None
+

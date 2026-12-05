@@ -68,6 +68,8 @@ class PrecheckStatus:
     aruco_visible: bool | None
     ready: bool
     messages: tuple[str, ...]
+    aruco_issue: str | None = None
+    aruco_detected_id: int | None = None
 
 
 @dataclass(frozen=True)

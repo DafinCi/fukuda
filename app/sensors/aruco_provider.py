@@ -44,6 +44,8 @@ class ArucoOrientationProvider:
         )
         self._last_used_fallback = False
         self._last_raw_yaw_deg: float | None = None
+        self._last_diagnostic: str = "not_found"
+        self._last_detected_id: int | None = None
 
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         detector_params = cv2.aruco.DetectorParameters()
@@ -67,6 +69,16 @@ class ArucoOrientationProvider:
         """Whether the most recent ``update()`` fell back to pose estimation."""
         return self._last_used_fallback
 
+    @property
+    def last_diagnostic(self) -> str:
+        """Diagnostic status from most recent detection: detected, mirrored, wrong_id, or not_found."""
+        return self._last_diagnostic
+
+    @property
+    def last_detected_id(self) -> int | None:
+        """Raw ArUco marker ID seen during most recent detection, if any."""
+        return self._last_detected_id
+
     def set_zero_offset(self, yaw_deg: float, tilt_deg: float) -> None:
         """Set calibration offsets on both ArUco and its fallback pose provider."""
         self._smoother.set_zero_offset(yaw_deg, tilt_deg)
@@ -78,12 +90,16 @@ class ArucoOrientationProvider:
         self._fallback_provider.reset()
         self._last_used_fallback = False
         self._last_raw_yaw_deg = None
+        self._last_diagnostic = "not_found"
+        self._last_detected_id = None
 
     def update(
         self,
         frame_bgr: np.ndarray | None,
         pose: PoseFrame | None,
         timestamp_s: float,
+        *,
+        diagnose_mirror: bool = False,
     ) -> OrientationSample | None:
         """Detect target ArUco marker and solve 3D orientation, or fall back to Pose."""
         pose_raw = (
@@ -92,7 +108,11 @@ class ArucoOrientationProvider:
             else None
         )
 
-        marker_pose = self._estimate_marker_pose(frame_bgr, pose_raw)
+        marker_pose = self._estimate_marker_pose(
+            frame_bgr,
+            pose_raw,
+            diagnose_mirror=diagnose_mirror,
+        )
         if marker_pose is None:
             fallback_sample = self._fallback_provider.update(frame_bgr, pose, timestamp_s)
             self._last_used_fallback = fallback_sample is not None
@@ -122,18 +142,39 @@ class ArucoOrientationProvider:
         self,
         frame_bgr: np.ndarray | None,
         pose_raw: tuple[float, float, float] | None,
+        *,
+        diagnose_mirror: bool = False,
     ) -> tuple[float, float, float] | None:
+        self._last_diagnostic = "not_found"
+        self._last_detected_id = None
+
         gray = _to_grayscale(frame_bgr)
         if gray is None:
             return None
 
         corners, ids, _ = self._detector.detectMarkers(gray)
-        if ids is None:
+        flat_ids = ids.reshape(-1) if ids is not None else np.empty(0, dtype=np.int32)
+        if flat_ids.size == 0:
+            if diagnose_mirror:
+                _, flipped_ids, _ = self._detector.detectMarkers(cv2.flip(gray, 1))
+                flat_flipped = (
+                    flipped_ids.reshape(-1)
+                    if flipped_ids is not None
+                    else np.empty(0, dtype=np.int32)
+                )
+                if flat_flipped.size > 0:
+                    if np.any(flat_flipped == self.marker_id):
+                        self._last_diagnostic = "mirrored"
+                        self._last_detected_id = self.marker_id
+                    else:
+                        self._last_diagnostic = "wrong_id"
+                        self._last_detected_id = int(flat_flipped[0])
             return None
 
-        flat_ids = ids.reshape(-1)
         matches = np.where(flat_ids == self.marker_id)[0]
         if matches.size == 0:
+            self._last_diagnostic = "wrong_id"
+            self._last_detected_id = int(flat_ids[0])
             return None
 
         image_points = np.ascontiguousarray(
@@ -160,6 +201,8 @@ class ArucoOrientationProvider:
         if not candidates:
             return None
 
+        self._last_diagnostic = "detected"
+        self._last_detected_id = self.marker_id
         return self._select_candidate(candidates, pose_raw)
 
     def _select_candidate(

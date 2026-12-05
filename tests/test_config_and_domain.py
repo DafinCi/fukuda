@@ -156,3 +156,32 @@ def test_all_domain_dataclasses_are_frozen_and_constructible():
 
     with pytest.raises(FrozenInstanceError):
         point.yaw = 99.0  # type: ignore[misc]
+
+
+def test_precheck_status_aruco_diagnostic_fields_default_to_none():
+    st_default = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=("msg",),
+    )
+    assert st_default.aruco_issue is None
+    assert st_default.aruco_detected_id is None
+
+    st_diag = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=("msg",),
+        aruco_issue="wrong_id",
+        aruco_detected_id=5,
+    )
+    assert st_diag.aruco_issue == "wrong_id"
+    assert st_diag.aruco_detected_id == 5
+
