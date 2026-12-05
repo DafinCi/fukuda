@@ -14,7 +14,9 @@ Aplikasi menghitung langkah kaki di tempat (default **50 langkah** dengan mata t
   - **Kamera Pose:** Tanpa marker tambahan di baju.
   - **Kamera + ArUco 3D (Akurasi Tinggi):** Menggunakan 1 kartu marker ArUco cetak (`14 × 14 cm`, template siap cetak di [`app/assets/aruco_marker_14cm.pdf`](app/assets/aruco_marker_14cm.pdf)) dengan *fallback* otomatis ke Pose apabila marker sesaat tertutup lengan.
 - **Siap Webcam Laptop maupun iPhone:** Mendukung kamera *landscape* `16:9` dan *portrait* `9:16` (DroidCam/Camo USB), lengkap dengan kontrol **Rotasi (`0°/90°/180°/270°`)** dan **Mirror/Flip** sebelum pemrosesan CV.
-- **Kalibrasi Adaptif 3 Detik:** Menyesuaikan skala piksel-ke-sentimeter terhadap tinggi badan peserta (`50–250 cm`), merekam *baseline* panjang tungkai/torso, serta *zero-offset* orientasi.
+- **Kalibrasi Adaptif 3 Detik & Mode Auto-Start Opsional:** Menyesuaikan skala piksel-ke-sentimeter terhadap tinggi badan peserta (`50–250 cm`), merekam *baseline* panjang tungkai/torso, serta *zero-offset* orientasi. Tersedia pilihan **`Manual (Klik Tombol)`** (default) atau **`Otomatis (Tahan Diam 3 Detik)`** pada layar `2. Persiapan` untuk memudahkan uji coba sendirian (*hands-free*):
+  - Menghitung mundur `3... 2... 1...` dengan overlay besar + bunyi beep pendek (`siap_beep.wav`) apabila seluruh indikator pra-tes hijau stabil dan tubuh berdiri diam.
+  - Tidak pernah aktif saat `Mode Darurat` dicentang, dan otomatis **dijeda (`DISARMED`)** bila kalibrasi gagal / tes dibatalkan / hasil dibuang hingga peserta melangkah keluar frame `≥ 1 detik` atau operator menekan **`Aktifkan Auto-Start Lagi`**.
 - **Penghitung Langkah Tahan Gangguan:** Dilengkapi *hysteresis*, alternasi kiri–kanan, **kompensasi skala maju/mundur** (*forward-drift perspective scale*), dan *fallback* otomatis ke pelacakan lutut apabila pergelangan kaki terpotong *frame*.
 - **Aba-aba Suara Bahasa Indonesia Offline:** Memutar file `.wav` bawaan saat kalibrasi, mulai tes, setengah target langkah, dan selesai (mengunci metrik akhir tepat di langkah target sebelum peserta membuka mata).
 - **Pengaman Demo:** Tersedia tombol **Selesaikan & Review Sekarang** (stop manual jika tes berhenti lebih awal — otomatis ditandai `Tidak Lengkap` bila di bawah target) dan **Buang & Ulangi Tes** agar database tidak tercemar.
@@ -28,6 +30,7 @@ Aplikasi menghitung langkah kaki di tempat (default **50 langkah** dengan mata t
 - **[Dokumentasi Teknis & Panduan Proyek Lengkap](docs/DOKUMENTASI_PROYEK.md)** — Arsitektur modul, alur 5 layar, kontrak koordinat anatomi, algoritma kalibrasi & hitung langkah, skema SQLite, format ekspor SPSS, dan strategi paket portabel.
 - **[Panduan Pengguna Non-Developer](scripts/templates/PANDUAN_PENGGUNA.txt)** — Panduan ringkas instalasi zip, setup jarak kamera, cetak marker ArUco, update patch WhatsApp, dan troubleshooting.
 - **[Dokumen Desain Sistem](docs/superpowers/specs/2026-12-04-fukuda-fst-design.md)** & **[Rencana Implementasi Fase 1](docs/superpowers/plans/2026-12-04-fukuda-fst-phase1.md)**.
+- **[Desain Auto-Start Kalibrasi](docs/superpowers/specs/2026-12-05-auto-calibration-design.md)** & **[Rencana Implementasi Auto-Start](docs/superpowers/plans/2026-12-05-auto-calibration.md)**.
 
 ---
 
@@ -51,7 +54,7 @@ uv sync --python 3.12
 ```
 
 ### 3. Verifikasi Aset Offline (Opsional — Sudah Tersedia di Repo)
-Aset model MediaPipe (`pose_landmarker_full.task`), PDF marker ArUco 14 cm, dan 4 file suara Bahasa Indonesia (`app/assets/audio/*.wav`) sudah dibundel di repository. Jika ingin mengulang pembuatan aset (misalnya memperbarui audio TTS), jalankan:
+Aset model MediaPipe (`pose_landmarker_full.task`), PDF marker ArUco 14 cm, 4 file suara Bahasa Indonesia, dan beep hitung mundur (`app/assets/audio/*.wav`) sudah dibundel di repository. Jika ingin mengulang pembuatan aset (misalnya memperbarui audio TTS), jalankan:
 ```powershell
 uv run python scripts/generate_assets.py
 ```
@@ -67,7 +70,7 @@ uv run python -m app.main
 $env:QT_QPA_PLATFORM="offscreen"
 uv run --no-sync pytest -W error -v
 ```
-*(Seluruh 71 unit, UI, worker, dan packaging test harus lulus tanpa warning.)*
+*(Seluruh automated unit, UI, auto-start, worker, dan packaging test harus lulus tanpa warning.)*
 
 ### 6. Membuat Paket Portabel Windows (Untuk Laptop Non-Developer)
 - **Build Paket Penuh (`FukudaFST-Full.zip` ~385 MB) + Patch (`FukudaFST-Patch.zip` ~64 KB):**
@@ -91,7 +94,7 @@ uv run --no-sync pytest -W error -v
 3. **Setup Posisi Kamera (tinggi kamera ±100–120 cm, seluruh tubuh dari kepala/bahu hingga mata kaki masuk frame):**
    - **Webcam laptop (*landscape* 16:9):** Jarak **3,5–4,0 meter** dari peserta.
    - **iPhone via DroidCam / Camo USB (*portrait* 9:16):** Jarak **2,5–3,0 meter** dari peserta.
-4. Di layar **2. Persiapan**, pilih kamera, sesuaikan **Rotasi** dan **Mirror/Flip** agar tubuh tampil tegak dan sisi kiri/kanan tidak terbalik, pastikan indikator kesiapan berwarna hijau, lalu klik **Mulai Kalibrasi**.
+4. Di layar **2. Persiapan**, pilih kamera, sesuaikan **Rotasi** dan **Mirror/Flip** agar tubuh tampil tegak dan sisi kiri/kanan tidak terbalik, pastikan indikator kesiapan berwarna hijau, lalu klik **Mulai Kalibrasi** — atau pilih **`Otomatis (Tahan Diam 3 Detik)`** jika menguji sendirian (berdiri diam 3 detik sampai beep & countdown selesai; jika gagal/batal, melangkah keluar frame ≥ 1 detik atau klik **Aktifkan Auto-Start Lagi**).
 5. **Update Kode Cepat (tanpa menghapus data tes):** Ekstrak `FukudaFST-Patch.zip` langsung ke dalam `C:\FukudaFST\` dan pilih **Replace / Timpa** (*database di `data\fukuda.db` dan `runtime\` tetap aman*).
 
 ---

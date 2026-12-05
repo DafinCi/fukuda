@@ -39,8 +39,9 @@ Aplikasi dirancang untuk membantu pengukuran **Fukuda Stepping Test** di lingkun
 ### Komponen Utama
 | Modul | Tanggung Jawab |
 |---|---|
-| [`app/config.py`](../app/config.py) | Resolusi direktori `app/` dan `data/` terpisah serta konstanta default (`target_steps=50`, `calibration_duration_s=3.0`, `yaw_neutral_deadzone_deg=5.0`, `yaw_clinical_threshold_deg=30.0`, `aruco_marker_size_m=0.14`, `enable_imu_ui=False`). |
-| [`app/workers/vision_worker.py`](../app/workers/vision_worker.py) | Loop pembacaan kamera non-blocking pada `QThread`, transformasi orientasi frame, inferensi MediaPipe, *throttling* & *deep-copy* `QImage` (`<= 25 FPS`), isolasi `sensor_mode` di worker thread agar pergantian mode saat tes berjalan tidak merusak kalibrasi, serta deteksi putus kamera (*consecutive read failures*). |
+| [`app/config.py`](../app/config.py) | Resolusi direktori `app/` dan `data/` terpisah serta konstanta default (`target_steps=50`, `calibration_duration_s=3.0`, `auto_start_hold_s=3.0`, `auto_start_step_out_s=1.0`, `auto_start_stillness_ratio=0.04`, `yaw_neutral_deadzone_deg=5.0`, `yaw_clinical_threshold_deg=30.0`, `aruco_marker_size_m=0.14`, `enable_imu_ui=False`). |
+| [`app/workers/vision_worker.py`](../app/workers/vision_worker.py) | Loop pembacaan kamera non-blocking pada `QThread`, transformasi orientasi frame, inferensi MediaPipe, *throttling* & *deep-copy* `QImage` (`<= 25 FPS`), integrasi `AutoStartTracker` saat `PRECHECK`, isolasi `sensor_mode` di worker thread agar pergantian mode saat tes berjalan tidak merusak kalibrasi, serta deteksi putus kamera (*consecutive read failures*). |
+| [`app/core/auto_start.py`](../app/core/auto_start.py) | State machine opsional `AutoStartTracker` (`DISABLED \| ARMED \| COUNTDOWN \| DISARMED \| TRIGGERED`) untuk memverifikasi kesiapan pra-tes + posisi diam stabil 3 detik, tick beep `3-2-1`, dan pemulihan *step-out* `>= 1.0 s` anti infinite-loop. |
 | [`app/sensors/`](../app/sensors/base.py) | Protokol `OrientationProvider` dengan implementasi `PoseOrientationProvider` (bahu 65% + pinggul 35% + EMA smoothing) dan `ArucoOrientationProvider` (`DICT_4X4_50`, ID `0`, `cv2.solvePnP` `SOLVEPNP_IPPE_SQUARE`, fallback otomatis ke Pose saat tertutup lengan). |
 | [`app/core/camera.py`](../app/core/camera.py) | Penemuan kamera (`list_cameras`, prioritas `cv2.CAP_DSHOW` di Windows dengan fallback default) dan `transform_frame(frame_bgr, rotation_deg, mirror)` yang dijalankan **sebelum** deteksi Pose/ArUco. |
 | [`app/core/pose_detector.py`](../app/core/pose_detector.py) | Pembungkus MediaPipe `PoseLandmarker` (`RunningMode.VIDEO`) dengan validasi keberadaan file `.task` lokal (`FileNotFoundError` bila tidak ada; tidak pernah mengunduh saat runtime). |
@@ -92,7 +93,7 @@ Seluruh provider orientasi (`PoseOrientationProvider`, `ArucoOrientationProvider
 ## 5. Alur Pengguna 5 Layar (`MainWindow`)
 
 1. **`1. Peserta` (`ParticipantScreen`):** Input & cek **NIM** (otomatis dinormalisasi `strip().upper()`). Jika NIM sudah terdaftar, profil terisi otomatis beserta jumlah riwayat tes; jika baru, isi Nama, Usia (opsional), Jenis Kelamin, dan **Tinggi Badan (`50–250 cm`)**.
-2. **`2. Persiapan` (`PrepScreen`):** Pilih perangkat kamera + tombol `Refresh Kamera` (aman terhadap DirectShow karena worker dihentikan sementara saat probing), atur `Rotasi` (`0°/90°/180°/270°`) dan `Mirror/Flip`, pilih mode sensor (`Kamera Pose` / `Kamera + ArUco`), verifikasi 5 lampu indikator kesiapan (tersedia opsi override darurat), lalu klik `Mulai Kalibrasi`.
+2. **`2. Persiapan` (`PrepScreen`):** Pilih perangkat kamera + tombol `Refresh Kamera` (aman terhadap DirectShow karena worker dihentikan sementara saat probing), atur `Rotasi` (`0°/90°/180°/270°`) dan `Mirror/Flip`, pilih mode sensor (`Kamera Pose` / `Kamera + ArUco`), pilih **Mode Mulai Kalibrasi** (`Manual (Klik Tombol)` sebagai default, atau `Otomatis (Tahan Diam 3 Detik)` untuk uji coba sendirian dengan overlay countdown + beep tiap detik), dan verifikasi 5 lampu indikator kesiapan (tersedia `Mode Darurat` yang menonaktifkan pemicu otomatis). Setelah gagal kalibrasi, batal, atau buang hasil, auto-start otomatis dijeda hingga peserta melangkah keluar frame `≥ 1 detik` atau menekan `Aktifkan Auto-Start Lagi`. Tombol `Mulai Kalibrasi` tetap dapat diklik manual kapan saja.
 3. **`3. Tes FST` (`TestScreen`):** Hitung mundur kalibrasi 3 detik → aba-aba mulai → tampilan counter besar `XX / 50` agar terbaca dari jarak 3–4 meter + indikator arah anatomi & nilai live `Yaw`, `Tilt`, `Sway`. Tersedia tombol **`Selesaikan & Review Sekarang`** (stop manual) dan **`Batalkan / Ulangi`**.
 4. **`4. Review` (`ReviewScreen`):** Menampilkan seluruh kartu metrik, status referensi klinis + disclaimer non-diagnostik, grafik `Yaw (°)` & `Sway (cm)` terhadap waktu (`MetricsChart`), kolom `Catatan Pemeriksa`, serta pilihan **`Simpan Hasil`** (terikat pada peserta yang melakukan tes meskipun operator sempat mengecek peserta lain) atau **`Buang & Ulangi Tes`**.
 5. **`5. Riwayat` (`HistoryScreen`):** Pencarian berdasarkan NIM/Nama & filter tanggal, tabel riwayat, pratinjau grafik sesi terpilih, hapus sesi dengan konfirmasi, serta tombol **`Export CSV`** dan **`Export Excel (.xlsx)`** (otomatis tersimpan ke `data/exports/`).
@@ -113,11 +114,12 @@ Dialog **Pengaturan** di bilah atas memungkinkan perubahan `target_steps` (1–5
 ### Aset Offline (`app/assets/`)
 - **Model Pose:** `app/assets/models/pose_landmarker_full.task` (~9,4 MB).
 - **Marker ArUco:** `app/assets/aruco_marker_14cm.pdf` (A4 dengan kotak marker `DICT_4X4_50` ID `0` berukuran tepat `140 × 140 mm` dan garis verifikasi `5,0 cm`).
-- **Aba-aba Suara Bahasa Indonesia:** 4 file WAV PCM 22050 Hz mono di `app/assets/audio/`:
+- **Aba-aba Suara Bahasa Indonesia & Beep:** 5 file WAV PCM 22050 Hz mono di `app/assets/audio/`:
   - `kalibrasi.wav` — *"Berdiri tegak, luruskan tangan ke depan, tahan tiga detik."*
   - `mulai.wav` — *"Tutup mata. Tiga, dua, satu, mulai!"*
   - `setengah.wav` — *"Setengah target langkah tercapai."*
   - `selesai.wav` — *"Selesai! Berhenti dan buka mata."*
+  - `siap_beep.wav` — Beep pendek 880 Hz (~120 ms) per detik saat countdown mode auto-start (`3`, `2`, `1`). (Bila patch kode `< 100 KB` diterapkan pada instalasi lama sebelum `siap_beep.wav` ada, aplikasi tetap berjalan normal tanpa error dengan countdown visual.)
 
 ### Strategi Distribusi Portabel (`scripts/build_portable.ps1`)
 | Paket | Isi | Ukuran Perkiraan | Kegunaan |

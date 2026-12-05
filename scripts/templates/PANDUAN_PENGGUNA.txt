@@ -29,6 +29,18 @@ Di layar `2. Persiapan`:
   terbalik kanan-kiri, agar arah Kiri/Kanan sesuai sisi anatomi peserta.
 - Pastikan seluruh indikator kesiapan berwarna hijau sebelum menekan
   `Mulai Kalibrasi` (berdiri diam 3 detik dengan dua lengan lurus ke depan).
+- **Mode Mulai Kalibrasi (Opsional untuk uji coba sendirian / hands-free):**
+  Secara default aplikasi memakai mode `Manual (Klik Tombol)`. Jika ingin
+  memulai tanpa menyentuh laptop, pilih `Otomatis (Tahan Diam 3 Detik)`:
+  ketika seluruh indikator pra-tes hijau dan Anda berdiri diam stabil selama
+  3 detik, layar akan menghitung mundur `3... 2... 1...` disertai bunyi
+  beep pendek tiap detik lalu memulai kalibrasi otomatis (tombol
+  `Mulai Kalibrasi` tetap bisa diklik manual kapan saja).
+  * `Lewati pemeriksaan otomatis (Mode Darurat)` menonaktifkan pemicu otomatis.
+  * Jika kalibrasi gagal, tes dibatalkan, atau hasil tes dibuang, mode otomatis
+    akan **dijeda sementara** agar tidak mengulang terus-menerus. Untuk
+    mengaktifkannya kembali, melangkah keluar dari frame kamera ≥ 1 detik lalu
+    masuk kembali, atau klik `Aktifkan Auto-Start Lagi`.
 
 3. CARA CETAK & TEMPEL MARKER ArUco (OPSIONAL / AKURASI TINGGI)
 ------------------------------------------------------------------------
@@ -54,9 +66,9 @@ c. AMAN: Semua data peserta & hasil tes di `data\fukuda.db`, hasil ekspor
 
 Catatan Audio Aba-aba:
 File aba-aba offline (`kalibrasi.wav`, `mulai.wav`, `setengah.wav`,
-`selesai.wav`) di `app\assets\audio\*.wav` dapat diganti kapan saja dengan
-rekaman suara Bahasa Indonesia (.wav PCM) menggunakan nama file yang sama
-tanpa perlu mengubah kode aplikasi.
+`selesai.wav`, dan `siap_beep.wav`) di `app\assets\audio\*.wav` dapat diganti
+kapan saja dengan rekaman suara Bahasa Indonesia (.wav PCM) menggunakan nama
+file yang sama tanpa perlu mengubah kode aplikasi.
 
 5. TROUBLESHOOTING CEPAT
 ------------------------------------------------------------------------
