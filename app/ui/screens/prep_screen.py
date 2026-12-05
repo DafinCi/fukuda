@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import AppConfig
-from app.models.domain import Participant, PrecheckStatus
+from app.models.domain import AutoStartStatus, Participant, PrecheckStatus
 from app.ui.styles import set_status_variant
 from app.ui.widgets.video_canvas import VideoCanvas
 
@@ -31,6 +32,8 @@ class PrepScreen(QWidget):
     camera_config_changed = Signal(int, int, bool, str)
     refresh_cameras_requested = Signal()
     start_calibration_requested = Signal()
+    auto_start_mode_changed = Signal(bool)
+    rearm_auto_start_requested = Signal()
     back_requested = Signal()
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
@@ -71,18 +74,33 @@ class PrepScreen(QWidget):
         body = QHBoxLayout()
         body.setSpacing(14)
 
-        # Left: live adaptive video preview
+        # Left: live adaptive video preview with centered auto-start countdown overlay
         video_card = QFrame()
         video_card.setObjectName("Card")
-        video_layout = QVBoxLayout(video_card)
-        video_layout.setContentsMargins(12, 12, 12, 12)
-        video_layout.setSpacing(8)
+        video_grid = QGridLayout(video_card)
+        video_grid.setContentsMargins(12, 12, 12, 12)
         self.video_canvas = VideoCanvas()
         self.video_canvas.set_placeholder_text(
             "Pratinjau kamera akan tampil di sini.\n"
             "Pastikan kamera terpasang lalu klik Refresh Kamera bila perlu."
         )
-        video_layout.addWidget(self.video_canvas, stretch=1)
+        self.auto_countdown_overlay = QLabel()
+        self.auto_countdown_overlay.setObjectName("CountdownOverlay")
+        self.auto_countdown_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.auto_countdown_overlay.setWordWrap(True)
+        self.auto_countdown_overlay.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents,
+            True,
+        )
+        self.auto_countdown_overlay.hide()
+
+        video_grid.addWidget(self.video_canvas, 0, 0)
+        video_grid.addWidget(
+            self.auto_countdown_overlay,
+            0,
+            0,
+            alignment=Qt.AlignmentFlag.AlignCenter,
+        )
         body.addWidget(video_card, stretch=3)
 
         # Right: scrollable controls + readiness lights
@@ -144,6 +162,21 @@ class PrepScreen(QWidget):
         ctrl_layout.addWidget(self.aruco_radio)
         ctrl_layout.addWidget(self.imu_radio)
 
+        start_mode_title = QLabel("Mode Mulai Kalibrasi")
+        start_mode_title.setObjectName("SectionTitle")
+        ctrl_layout.addWidget(start_mode_title)
+
+        self.manual_start_radio = QRadioButton("Manual (Klik Tombol)")
+        self.auto_start_radio = QRadioButton("Otomatis (Tahan Diam 3 Detik)")
+        self.manual_start_radio.setChecked(True)
+
+        self._start_mode_group = QButtonGroup(self)
+        self._start_mode_group.addButton(self.manual_start_radio)
+        self._start_mode_group.addButton(self.auto_start_radio)
+
+        ctrl_layout.addWidget(self.manual_start_radio)
+        ctrl_layout.addWidget(self.auto_start_radio)
+
         ready_title = QLabel("Indikator Kesiapan Pra-Tes")
         ready_title.setObjectName("SectionTitle")
         ctrl_layout.addWidget(ready_title)
@@ -172,6 +205,17 @@ class PrepScreen(QWidget):
             "Lewati pemeriksaan otomatis (Mode Darurat)"
         )
         ctrl_layout.addWidget(self.override_checkbox)
+
+        self.auto_disarmed_banner = QLabel()
+        self.auto_disarmed_banner.setObjectName("WarningBanner")
+        self.auto_disarmed_banner.setWordWrap(True)
+        self.auto_disarmed_banner.hide()
+        ctrl_layout.addWidget(self.auto_disarmed_banner)
+
+        self.rearm_auto_button = QPushButton("Aktifkan Auto-Start Lagi")
+        self.rearm_auto_button.setProperty("role", "warning")
+        self.rearm_auto_button.hide()
+        ctrl_layout.addWidget(self.rearm_auto_button)
 
         ctrl_layout.addStretch(1)
 
@@ -202,9 +246,17 @@ class PrepScreen(QWidget):
         self.pose_radio.toggled.connect(self._on_sensor_mode_toggled)
         self.aruco_radio.toggled.connect(self._on_sensor_mode_toggled)
         self.refresh_cameras_button.clicked.connect(self.refresh_cameras_requested.emit)
+        self.auto_start_radio.toggled.connect(self._on_start_mode_toggled)
+        self.rearm_auto_button.clicked.connect(self.rearm_auto_start_requested.emit)
         self.override_checkbox.toggled.connect(lambda _checked: self._refresh_start_button())
         self.start_calibration_button.clicked.connect(self.start_calibration_requested.emit)
         self.back_button.clicked.connect(self.back_requested.emit)
+
+    def _on_start_mode_toggled(self, _checked: bool) -> None:
+        enabled = self.is_auto_start_enabled()
+        if not enabled:
+            self.reset_auto_start_ui()
+        self.auto_start_mode_changed.emit(enabled)
 
     def _on_sensor_mode_toggled(self, checked: bool) -> None:
         if not checked:
@@ -281,6 +333,54 @@ class PrepScreen(QWidget):
             return "camera_aruco"
         return "camera_pose"
 
+    def is_auto_start_enabled(self) -> bool:
+        """Return whether optional hands-free auto-start calibration mode is selected."""
+        return bool(self.auto_start_radio.isChecked())
+
+    def reset_auto_start_ui(self) -> None:
+        """Hide countdown overlay and disarmed banner/button cleanly."""
+        self.auto_countdown_overlay.hide()
+        self.auto_countdown_overlay.setText("")
+        self.auto_disarmed_banner.hide()
+        self.auto_disarmed_banner.setText("")
+        self.rearm_auto_button.hide()
+
+    def update_auto_start(self, status: AutoStartStatus) -> None:
+        """Update auto-start countdown overlay, disarmed controls, and stillness hints."""
+        if status.mode != "auto" or self.override_checkbox.isChecked():
+            self.reset_auto_start_ui()
+            return
+
+        if status.state == "COUNTDOWN" and status.countdown_sec is not None:
+            self.auto_disarmed_banner.hide()
+            self.rearm_auto_button.hide()
+            self.auto_countdown_overlay.setText(
+                f"SIAP!\nKalibrasi otomatis dalam\n{status.countdown_sec}..."
+            )
+            self.auto_countdown_overlay.show()
+            return
+
+        if status.state == "DISARMED":
+            self.auto_countdown_overlay.hide()
+            self.auto_disarmed_banner.setText(
+                status.message
+                or (
+                    "Auto-start dijeda. Melangkah keluar frame ≥1 detik "
+                    "atau klik 'Aktifkan Auto-Start Lagi'."
+                )
+            )
+            self.auto_disarmed_banner.show()
+            self.rearm_auto_button.show()
+            return
+
+        self.auto_countdown_overlay.hide()
+        self.auto_disarmed_banner.hide()
+        self.rearm_auto_button.hide()
+        if status.state == "ARMED" and not status.is_still and self._precheck_ready:
+            self.precheck_messages_label.setText(
+                f"• {status.message or 'Tetap berdiri diam stabil untuk mulai otomatis.'}"
+            )
+
     def reset_precheck(self) -> None:
         """Reset all readiness indicators back to waiting state."""
         self._precheck_ready = False
@@ -292,6 +392,7 @@ class PrepScreen(QWidget):
         self.precheck_messages_label.setText(
             "Posisikan peserta di depan kamera lalu pastikan semua lampu indikator hijau."
         )
+        self.reset_auto_start_ui()
         self._refresh_start_button()
 
     def update_precheck(self, status: PrecheckStatus) -> None:

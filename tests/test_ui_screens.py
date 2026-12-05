@@ -13,6 +13,7 @@ from app.config import load_config
 from app.data.database import Database, ParticipantRepository, SessionRepository
 from app.models.domain import (
     CLINICAL_DISCLAIMER_ID,
+    AutoStartStatus,
     LiveMetrics,
     Participant,
     PrecheckStatus,
@@ -62,6 +63,9 @@ def _dummy_summary(
 class _FakeVisionWorker(QObject):
     frame_ready = Signal(QImage)
     precheck_updated = Signal(object)
+    auto_start_updated = Signal(object)
+    auto_start_beep = Signal(int)
+    auto_start_triggered = Signal()
     live_metrics_updated = Signal(object)
     session_event = Signal(str)
     summary_ready = Signal(object)
@@ -78,6 +82,10 @@ class _FakeVisionWorker(QObject):
         self.calibration_calls = 0
         self.manual_stop_calls = 0
         self.cancel_calls = 0
+        self.auto_start_enabled_calls: list[bool] = []
+        self.disarm_calls: list[str] = []
+        self.rearm_calls = 0
+        self.auto_start_reset_calls = 0
 
     def isRunning(self) -> bool:
         return self.running
@@ -115,6 +123,18 @@ class _FakeVisionWorker(QObject):
     def stop_worker(self, timeout_ms: int = 3000) -> None:
         self.stop_calls += 1
         self.running = False
+
+    def set_auto_start_enabled(self, enabled: bool) -> None:
+        self.auto_start_enabled_calls.append(bool(enabled))
+
+    def disarm_auto_start(self, reason: str = "") -> None:
+        self.disarm_calls.append(str(reason))
+
+    def rearm_auto_start(self) -> None:
+        self.rearm_calls += 1
+
+    def reset_auto_start_countdown(self) -> None:
+        self.auto_start_reset_calls += 1
 
 
 def test_video_canvas_handles_both_16_9_and_9_16_frames(qtbot):
@@ -804,4 +824,243 @@ def test_mainwindow_polish_nav_tab_worker_stop_empty_export_and_startup_error(
     assert app_main.main(start_camera=False, show_window=False) == 1
     assert len(alerts) == 1
     assert "data\\logs\\app.log" in alerts[0][1]
+
+
+def _ready_precheck() -> PrecheckStatus:
+    return PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=None,
+        ready=True,
+        messages=("Posisi siap.",),
+    )
+
+
+def test_prep_screen_auto_start_default_manual_countdown_overlay_and_instant_manual_click(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220701")
+    win.participant_screen.name_input.setText("Rina")
+    win.participant_screen.height_input.setText("164")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    assert prep.manual_start_radio.isChecked() is True
+    assert prep.is_auto_start_enabled() is False
+    assert prep.auto_countdown_overlay.isHidden() is True
+    assert prep.auto_disarmed_banner.isHidden() is True
+    assert prep.rearm_auto_button.isHidden() is True
+    assert worker.auto_start_enabled_calls[-1] is False
+
+    # Switch to Otomatis -> notifies worker and keeps start button functional
+    mode_events: list[bool] = []
+    prep.auto_start_mode_changed.connect(mode_events.append)
+    prep.auto_start_radio.setChecked(True)
+    assert mode_events == [True]
+    assert prep.is_auto_start_enabled() is True
+    assert worker.auto_start_enabled_calls[-1] is True
+
+    # Precheck ready + COUNTDOWN update reveals large overlay
+    worker.precheck_updated.emit(_ready_precheck())
+    worker.auto_start_updated.emit(
+        AutoStartStatus(
+            mode="auto",
+            state="COUNTDOWN",
+            remaining_s=2.8,
+            countdown_sec=3,
+            is_still=True,
+            step_out_remaining_s=0.0,
+            message="Posisi siap & diam! Kalibrasi otomatis dalam 3...",
+        )
+    )
+    assert prep.auto_countdown_overlay.isHidden() is False
+    assert "3" in prep.auto_countdown_overlay.text()
+    assert prep.start_calibration_button.isEnabled() is True
+
+    # Clicking Mulai Kalibrasi manually mid-countdown immediately transitions without double-trigger
+    prep.start_calibration_button.click()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    assert worker.calibration_calls == 1
+    win.close()
+
+
+def test_auto_start_respects_mode_darurat_and_ignores_stale_or_out_of_context_triggers(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220702")
+    win.participant_screen.name_input.setText("Tono")
+    win.participant_screen.height_input.setText("172")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    win.prep_screen.auto_start_radio.setChecked(True)
+    assert worker.auto_start_enabled_calls[-1] is True
+
+    # 1) Checking Mode Darurat disables auto-start and blocks triggered signals
+    win.prep_screen.override_checkbox.setChecked(True)
+    assert worker.auto_start_enabled_calls[-1] is False
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert worker.calibration_calls == 0
+
+    # Unchecking Mode Darurat restores auto mode
+    win.prep_screen.override_checkbox.setChecked(False)
+    assert worker.auto_start_enabled_calls[-1] is True
+
+    # 2) Stale trigger and SettingsDialog open/close pause+restore auto-start
+    win._settings_open = True
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert worker.calibration_calls == 0
+    win._settings_open = False
+
+    def _fake_settings_exec(dlg_self):
+        assert win._settings_open is True
+        worker.auto_start_triggered.emit()  # ignored while modal SettingsDialog is open
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SettingsDialog, "exec", _fake_settings_exec)
+    reset_before_dlg = worker.auto_start_reset_calls
+    win.open_settings_dialog()
+    assert win._settings_open is False
+    assert worker.calibration_calls == 0
+    assert worker.auto_start_reset_calls > reset_before_dlg
+    assert worker.auto_start_enabled_calls[-1] is True
+
+    # Camera/rotation/mirror edits reset countdown cleanly
+    reset_before_rot = worker.auto_start_reset_calls
+    win.prep_screen.rotation_combo.setCurrentIndex(1)
+    assert worker.auto_start_reset_calls == reset_before_rot + 1
+
+    # 3) Stale trigger when NOT on PrepScreen (e.g., HistoryScreen) is ignored
+    win.show_history()
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.history_screen
+    assert worker.calibration_calls == 0
+
+    # 4) Stale trigger when _test_locked is True is ignored
+    win.show_prep()
+    win._test_locked = True
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert worker.calibration_calls == 0
+    win._test_locked = False
+
+    # 5) Valid trigger when armed & on PrepScreen starts calibration once
+    play_calls: list[str] = []
+    monkeypatch.setattr(win.audio_player, "play", lambda name: play_calls.append(name) or True)
+    worker.auto_start_beep.emit(3)
+    assert play_calls == ["siap_beep"]
+    win.show_history()
+    worker.auto_start_beep.emit(2)
+    assert play_calls == ["siap_beep"]  # ignored off PrepScreen
+
+    win.show_prep()
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+    assert worker.calibration_calls == 1
+    win.close()
+
+
+def test_auto_start_disarms_on_fail_cancel_discard_and_rearms_via_button_or_save(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220703")
+    win.participant_screen.name_input.setText("Sari")
+    win.participant_screen.height_input.setText("160")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    prep.auto_start_radio.setChecked(True)
+    worker.auto_start_triggered.emit()
+    assert win.stacked_widget.currentWidget() is win.test_screen
+
+    # Calibration failed -> returns to PrepScreen and disarms auto-start
+    worker.session_event.emit("calibration_failed")
+    assert win.stacked_widget.currentWidget() is prep
+    assert len(worker.disarm_calls) == 1
+
+    # Disarmed AutoStartStatus shows banner + rearm button; clicking rearm calls worker.rearm_auto_start
+    worker.auto_start_updated.emit(
+        AutoStartStatus(
+            mode="auto",
+            state="DISARMED",
+            remaining_s=0.0,
+            countdown_sec=None,
+            is_still=True,
+            step_out_remaining_s=1.0,
+            message="Kalibrasi gagal. Auto-start dijeda.",
+        )
+    )
+    assert prep.auto_disarmed_banner.isHidden() is False
+    assert prep.rearm_auto_button.isHidden() is False
+    rearm_before = worker.rearm_calls
+    prep.rearm_auto_button.click()
+    assert worker.rearm_calls == rearm_before + 1
+
+    # Cancel test -> returns to PrepScreen and calls disarm_auto_start AFTER _sync_worker_precheck
+    prep.override_checkbox.setChecked(True)
+    prep.start_calibration_button.click()
+    prep.override_checkbox.setChecked(False)
+    disarm_before = len(worker.disarm_calls)
+    win.test_screen.cancel_button.click()
+    assert win.stacked_widget.currentWidget() is prep
+    assert len(worker.disarm_calls) == disarm_before + 1
+
+    # Discard from Review -> returns to PrepScreen and disarms auto-start
+    win.show_review(_dummy_summary())
+    disarm_before_discard = len(worker.disarm_calls)
+    win.review_screen.discard_button.click()
+    assert win.stacked_widget.currentWidget() is prep
+    assert len(worker.disarm_calls) == disarm_before_discard + 1
+
+    # Saving completed review -> rearms for next test
+    win.show_review(_dummy_summary())
+    rearm_before_save = worker.rearm_calls
+    win.review_screen.save_button.click()
+    assert worker.rearm_calls == rearm_before_save + 1
+    win.close()
 

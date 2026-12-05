@@ -25,7 +25,7 @@ from app.audio.cue_player import AudioCuePlayer
 from app.config import AppConfig
 from app.core.camera import CameraDevice, list_cameras
 from app.data.database import Database, SessionRepository
-from app.models.domain import Participant, TestSummary
+from app.models.domain import AutoStartStatus, Participant, TestSummary
 from app.ui.screens.history_screen import HistoryScreen
 from app.ui.screens.participant_screen import ParticipantScreen
 from app.ui.screens.prep_screen import PrepScreen
@@ -149,6 +149,7 @@ class MainWindow(QMainWindow):
         self._pending_summary: TestSummary | None = None
         self._pending_participant: Participant | None = None
         self._test_locked = False
+        self._settings_open = False
 
         self.setWindowTitle("Fukuda Stepping Test (FST) — Alat Ukur Fisioterapi")
         self.resize(1180, 700)
@@ -264,6 +265,9 @@ class MainWindow(QMainWindow):
         self.prep_screen.camera_config_changed.connect(self._on_camera_config_changed)
         self.prep_screen.refresh_cameras_requested.connect(self.refresh_cameras)
         self.prep_screen.start_calibration_requested.connect(self.start_calibration)
+        self.prep_screen.auto_start_mode_changed.connect(self._on_auto_start_mode_changed)
+        self.prep_screen.rearm_auto_start_requested.connect(self._on_rearm_auto_start_requested)
+        self.prep_screen.override_checkbox.toggled.connect(self._on_override_toggled)
         self.prep_screen.back_requested.connect(self.show_participant)
 
         # Screen 3: Test
@@ -283,6 +287,9 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             self.worker.frame_ready.connect(self._on_frame_ready)
             self.worker.precheck_updated.connect(self.prep_screen.update_precheck)
+            self.worker.auto_start_updated.connect(self._on_auto_start_updated)
+            self.worker.auto_start_beep.connect(self._on_auto_start_beep)
+            self.worker.auto_start_triggered.connect(self._on_auto_start_triggered)
             self.worker.live_metrics_updated.connect(self.test_screen.update_live_metrics)
             self.worker.session_event.connect(self._on_session_event)
             self.worker.summary_ready.connect(self.show_review)
@@ -343,6 +350,9 @@ class MainWindow(QMainWindow):
     def refresh_cameras(self) -> None:
         """Stop active capture, re-enumerate video devices, and restart VisionWorker."""
         self.error_banner.hide()
+        self.prep_screen.reset_auto_start_ui()
+        if self.worker is not None:
+            self.worker.reset_auto_start_countdown()
         self._stop_worker_if_running()
         self._populate_cameras()
         self._sync_worker_precheck(ensure_running=self._start_camera)
@@ -352,6 +362,7 @@ class MainWindow(QMainWindow):
         if self.active_participant is None:
             return
         self.error_banner.hide()
+        self.prep_screen.reset_auto_start_ui()
         self._pending_summary = None
         self._pending_participant = None
         self._test_locked = True
@@ -387,16 +398,37 @@ class MainWindow(QMainWindow):
                 self.target_steps,
             )
 
+    def _effective_auto_start_enabled(self) -> bool:
+        return (
+            self.prep_screen.is_auto_start_enabled()
+            and not self.prep_screen.override_checkbox.isChecked()
+            and not self._settings_open
+        )
+
     def open_settings_dialog(self) -> None:
         """Open Settings dialog to adjust target_steps and audio mute."""
-        dialog = SettingsDialog(
-            target_steps=self.target_steps,
-            muted=self.audio_player.is_muted,
-            parent=self,
-        )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.set_target_steps(dialog.target_steps_spin.value())
-            self.mute_button.setChecked(dialog.mute_checkbox.isChecked())
+        was_disarmed = not self.prep_screen.auto_disarmed_banner.isHidden()
+        disarm_text = self.prep_screen.auto_disarmed_banner.text()
+        self._settings_open = True
+        if self.worker is not None:
+            self.worker.reset_auto_start_countdown()
+            self.worker.set_auto_start_enabled(False)
+        try:
+            dialog = SettingsDialog(
+                target_steps=self.target_steps,
+                muted=self.audio_player.is_muted,
+                parent=self,
+            )
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.set_target_steps(dialog.target_steps_spin.value())
+                self.mute_button.setChecked(dialog.mute_checkbox.isChecked())
+        finally:
+            self._settings_open = False
+            if self.worker is not None and self.stacked_widget.currentWidget() is self.prep_screen:
+                self.worker.set_auto_start_enabled(self._effective_auto_start_enabled())
+                self.worker.reset_auto_start_countdown()
+                if was_disarmed and self._effective_auto_start_enabled():
+                    self.worker.disarm_auto_start(disarm_text)
 
     def _on_nav_test_clicked(self) -> None:
         self._update_nav_state()
@@ -421,7 +453,56 @@ class MainWindow(QMainWindow):
 
     def _on_participant_continue(self, participant: Participant) -> None:
         self.active_participant = participant
+        if self.worker is not None:
+            self.worker.rearm_auto_start()
         self.show_prep()
+
+    def _on_auto_start_mode_changed(self, _enabled: bool) -> None:
+        if self.worker is not None:
+            self.worker.set_auto_start_enabled(self._effective_auto_start_enabled())
+
+    def _on_override_toggled(self, checked: bool) -> None:
+        if checked:
+            self.prep_screen.reset_auto_start_ui()
+        if self.worker is not None:
+            self.worker.set_auto_start_enabled(self._effective_auto_start_enabled())
+
+    def _on_rearm_auto_start_requested(self) -> None:
+        self.prep_screen.reset_auto_start_ui()
+        if self.worker is not None:
+            self.worker.rearm_auto_start()
+
+    def _on_auto_start_updated(self, status: object) -> None:
+        if not isinstance(status, AutoStartStatus):
+            return
+        if (
+            self._test_locked
+            or self._settings_open
+            or self.stacked_widget.currentWidget() is not self.prep_screen
+        ):
+            return
+        self.prep_screen.update_auto_start(status)
+
+    def _on_auto_start_beep(self, _sec: int) -> None:
+        if (
+            self._test_locked
+            or self._settings_open
+            or self.stacked_widget.currentWidget() is not self.prep_screen
+            or not self._effective_auto_start_enabled()
+        ):
+            return
+        self.audio_player.play("siap_beep")
+
+    def _on_auto_start_triggered(self) -> None:
+        if (
+            self._test_locked
+            or self._settings_open
+            or self.active_participant is None
+            or self.stacked_widget.currentWidget() is not self.prep_screen
+            or not self._effective_auto_start_enabled()
+        ):
+            return
+        self.start_calibration()
 
     def _on_camera_config_changed(
         self,
@@ -432,6 +513,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         if self.worker is None:
             return
+        self.worker.reset_auto_start_countdown()
         if (
             self.stacked_widget.currentWidget() is self.prep_screen
             and self._start_camera
@@ -463,6 +545,8 @@ class MainWindow(QMainWindow):
             self.prep_screen.reset_precheck()
             self.stacked_widget.setCurrentWidget(self.prep_screen)
             self._update_nav_state()
+            if self.worker is not None:
+                self.worker.disarm_auto_start("Kalibrasi gagal")
             self.error_banner.show_message(
                 "Kalibrasi gagal: pastikan seluruh tubuh terlihat jelas dan tetap diam selama 3 detik, lalu coba lagi."
             )
@@ -477,6 +561,8 @@ class MainWindow(QMainWindow):
             self.worker.cancel_test()
         self._test_locked = False
         self.show_prep()
+        if self.worker is not None:
+            self.worker.disarm_auto_start("Tes dibatalkan")
 
     def _on_save_review(self, examiner_notes: str) -> None:
         if self._pending_summary is None or self._pending_participant is None:
@@ -490,6 +576,8 @@ class MainWindow(QMainWindow):
         )
         self._pending_summary = None
         self._pending_participant = None
+        if self.worker is not None:
+            self.worker.rearm_auto_start()
         self.participant_screen.refresh_session_badge()
         self.show_history()
         self.history_screen.show_status("Hasil pengukuran berhasil disimpan ke riwayat.")
@@ -498,6 +586,8 @@ class MainWindow(QMainWindow):
         self._pending_summary = None
         self._pending_participant = None
         self.show_prep()
+        if self.worker is not None:
+            self.worker.disarm_auto_start("Hasil tes dibuang")
 
     def _on_worker_error(self, message: str) -> None:
         self.audio_player.stop_all()
@@ -537,6 +627,7 @@ class MainWindow(QMainWindow):
             mode,
             self.target_steps,
         )
+        self.worker.set_auto_start_enabled(self._effective_auto_start_enabled())
         if ensure_running and not self.worker.isRunning():
             self.worker.start()
 
