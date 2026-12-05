@@ -71,6 +71,19 @@ class PrecheckStatus:
 
 
 @dataclass(frozen=True)
+class AutoStartStatus:
+    """Hands-free auto-start calibration state emitted to the preparation UI."""
+
+    mode: str
+    state: str
+    remaining_s: float
+    countdown_sec: int | None
+    is_still: bool
+    step_out_remaining_s: float
+    message: str
+
+
+@dataclass(frozen=True)
 class CalibrationBaseline:
     """Anthropometric pixel-to-centimeter scale and neutral posture baseline."""
 

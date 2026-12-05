@@ -2,6 +2,7 @@
 
 from app.models.domain import (
     CLINICAL_DISCLAIMER_ID,
+    AutoStartStatus,
     CalibrationBaseline,
     Landmark2D,
     LiveMetrics,
@@ -15,6 +16,7 @@ from app.models.domain import (
 )
 
 __all__ = [
+    "AutoStartStatus",
     "CLINICAL_DISCLAIMER_ID",
     "CalibrationBaseline",
     "Landmark2D",

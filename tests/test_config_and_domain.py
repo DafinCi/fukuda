@@ -35,6 +35,9 @@ def test_load_config_defaults_and_separated_data_dir(tmp_path: Path):
     assert cfg.yaw_clinical_threshold_deg == 30.0
     assert cfg.aruco_marker_size_m == 0.14
     assert cfg.enable_imu_ui is False
+    assert cfg.auto_start_hold_s == 3.0
+    assert cfg.auto_start_step_out_s == 1.0
+    assert cfg.auto_start_stillness_ratio == 0.04
 
 
 def test_ensure_data_dirs_creates_subdirectories(tmp_path: Path):

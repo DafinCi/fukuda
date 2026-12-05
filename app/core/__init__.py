@@ -1,5 +1,6 @@
 """Core camera capture, calibration, pose inference, precheck, session, and step counting utilities."""
 
+from app.core.auto_start import AutoStartTracker
 from app.core.calibration import CalibrationEngine
 from app.core.camera import CameraDevice, CameraStream, list_cameras, transform_frame
 from app.core.pose_detector import OfflinePoseDetector, draw_pose_overlay
@@ -12,6 +13,7 @@ from app.core.session_engine import (
 from app.core.step_counter import StepCounter
 
 __all__ = [
+    "AutoStartTracker",
     "CalibrationEngine",
     "CameraDevice",
     "CameraStream",

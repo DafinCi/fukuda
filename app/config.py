@@ -23,6 +23,9 @@ class AppConfig:
     yaw_clinical_threshold_deg: float = 30.0
     aruco_marker_size_m: float = 0.14
     enable_imu_ui: bool = False
+    auto_start_hold_s: float = 3.0
+    auto_start_step_out_s: float = 1.0
+    auto_start_stillness_ratio: float = 0.04
 
     def ensure_data_dirs(self) -> None:
         """Create writable runtime directories for SQLite, exports, and logs."""
