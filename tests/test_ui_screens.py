@@ -1371,4 +1371,149 @@ def test_prep_screen_sticky_mirror_banner_quick_flip_button_and_wrong_id(
     win.close()
 
 
+def test_prep_screen_scrolls_mirror_banner_into_visible_viewport(qtbot, tmp_path: Path):
+    from PySide6.QtWidgets import QApplication, QScrollArea
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.waitExposed(win)
+
+    win.participant_screen.nim_input.setText("220802")
+    win.participant_screen.name_input.setText("Siti")
+    win.participant_screen.height_input.setText("165")
+    win.participant_screen.continue_button.click()
+    QApplication.processEvents()
+
+    prep = win.prep_screen
+    scroll = prep.findChild(QScrollArea)
+    assert scroll is not None
+    prep.aruco_radio.setChecked(True)
+    scroll.verticalScrollBar().setValue(0)
+    QApplication.processEvents()
+
+    mirrored_status = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=(
+            "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+            "Klik 'Aktifkan Cermin Horizontal Sekarang' atau pakai kamera belakang / matikan Mirror di DroidCam (pastikan kertas cetak tidak terbalik).",
+        ),
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+    )
+    workers[0].precheck_updated.emit(mirrored_status)
+    QApplication.processEvents()
+
+    vp_rect = scroll.viewport().rect()
+    banner_pos = prep.aruco_mirror_banner.mapTo(
+        scroll.viewport(), prep.aruco_mirror_banner.rect().center()
+    )
+    btn_pos = prep.flip_mirror_button.mapTo(
+        scroll.viewport(), prep.flip_mirror_button.rect().center()
+    )
+    assert vp_rect.contains(banner_pos)
+    assert vp_rect.contains(btn_pos)
+
+    # Subsequent already-latched update must NOT hijack scrollbar if user scrolls up manually
+    scroll.verticalScrollBar().setValue(0)
+    workers[0].precheck_updated.emit(mirrored_status)
+    QApplication.processEvents()
+    assert scroll.verticalScrollBar().value() == 0
+    win.close()
+
+
+def test_prep_screen_ignores_stale_precheck_status_from_previous_mirror_state(
+    qtbot, tmp_path: Path
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220803")
+    win.participant_screen.name_input.setText("Andi")
+    win.participant_screen.height_input.setText("175")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    prep.aruco_radio.setChecked(True)
+
+    mirrored_from_unmirrored = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=(
+            "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+            "Klik 'Aktifkan Cermin Horizontal Sekarang' atau pakai kamera belakang / matikan Mirror di DroidCam (pastikan kertas cetak tidak terbalik).",
+        ),
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+        mirror_enabled=False,
+    )
+    worker.precheck_updated.emit(mirrored_from_unmirrored)
+    assert prep.aruco_mirror_banner.isHidden() is False
+    assert prep.flip_mirror_button.text() == "Aktifkan Cermin Horizontal Sekarang"
+
+    # Click 1-click button -> mirror becomes True & banner hides
+    prep.flip_mirror_button.click()
+    assert prep.mirror_checkbox.isChecked() is True
+    assert prep.aruco_mirror_banner.isHidden() is True
+
+    # Stale queued frame generated BEFORE click (mirror_enabled=False) arrives after click -> MUST NOT re-latch!
+    worker.precheck_updated.emit(mirrored_from_unmirrored)
+    assert prep.aruco_mirror_banner.isHidden() is True
+    assert prep.flip_mirror_button.isHidden() is True
+    assert prep.aruco_status_pill.text() != "Marker ArUco: Terbalik (Mirror)"
+
+    # Genuine mirrored status matching current mirror_enabled=True DOES show "Matikan Cermin Horizontal"
+    mirrored_from_mirrored = PrecheckStatus(
+        full_body_visible=True,
+        centered=True,
+        scale_ok=True,
+        lighting_ok=True,
+        aruco_visible=False,
+        ready=False,
+        messages=(
+            "Marker ArUco terdeteksi terbalik cermin saat 'Cerminkan Horizontal' aktif. "
+            "Klik 'Matikan Cermin Horizontal' agar orientasi kembali normal (pastikan kertas cetak tidak terbalik).",
+        ),
+        aruco_issue="mirrored",
+        aruco_detected_id=0,
+        mirror_enabled=True,
+    )
+    worker.precheck_updated.emit(mirrored_from_mirrored)
+    assert prep.aruco_mirror_banner.isHidden() is False
+    assert prep.flip_mirror_button.text() == "Matikan Cermin Horizontal"
+    win.close()
+
+
+
 

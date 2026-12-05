@@ -217,6 +217,7 @@ class VisionWorker(QThread):
                     break
 
                 cam_idx, rot_deg, mirror = self._snapshot_config()
+                pre_infer_sensor_mode = self._active_sensor_mode
 
                 if camera is None or active_camera_index != cam_idx:
                     camera_to_close = camera
@@ -256,6 +257,11 @@ class VisionWorker(QThread):
                 self._drain_commands(step_now_s)
                 if self._should_stop():
                     break
+                if self._engine.state == "PRECHECK" and (
+                    self._snapshot_config() != (cam_idx, rot_deg, mirror)
+                    or self._active_sensor_mode != pre_infer_sensor_mode
+                ):
+                    continue
 
                 if (
                     last_emit_s is None

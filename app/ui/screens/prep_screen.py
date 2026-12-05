@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -111,6 +111,7 @@ class PrepScreen(QWidget):
         ctrl_scroll.setFrameShape(QFrame.Shape.NoFrame)
         ctrl_scroll.setMinimumWidth(350)
         ctrl_scroll.setMaximumWidth(440)
+        self._ctrl_scroll = ctrl_scroll
 
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
@@ -433,6 +434,8 @@ class PrepScreen(QWidget):
 
     def update_precheck(self, status: PrecheckStatus) -> None:
         """Update readiness indicator pills and Indonesian messages from VisionWorker."""
+        if status.mirror_enabled is not None and status.mirror_enabled != self.is_mirrored():
+            return
         self._set_pill(
             self.body_status_pill,
             "Seluruh Tubuh: Terlihat" if status.full_body_visible else "Seluruh Tubuh: Belum Lengkap",
@@ -482,6 +485,7 @@ class PrepScreen(QWidget):
             "Klik tombol di bawah atau pakai kamera belakang / matikan Mirror di DroidCam "
             "(pastikan cetakan kertas tidak terbalik)."
         )
+        was_latched = self._mirror_warning_latched
         resolved = message.strip() or self._mirror_warning_message or default_msg
         self._mirror_warning_latched = True
         self._mirror_warning_message = resolved
@@ -489,13 +493,28 @@ class PrepScreen(QWidget):
         self.aruco_mirror_banner.show()
         self.flip_mirror_button.setText(self._flip_button_label())
         self.flip_mirror_button.show()
+        if not was_latched:
+            QTimer.singleShot(0, self._scroll_mirror_controls_into_view)
+
+    def _scroll_mirror_controls_into_view(self) -> None:
+        if not self._mirror_warning_latched:
+            return
+        ctrl_widget = self._ctrl_scroll.widget()
+        if ctrl_widget is not None and ctrl_widget.layout() is not None:
+            ctrl_widget.layout().activate()
+            ctrl_widget.adjustSize()
+        self._ctrl_scroll.ensureWidgetVisible(self.aruco_mirror_banner, 0, 16)
+        self._ctrl_scroll.ensureWidgetVisible(self.flip_mirror_button, 0, 24)
 
     def _clear_mirror_warning(self) -> None:
+        was_latched = self._mirror_warning_latched
         self._mirror_warning_latched = False
         self._mirror_warning_message = ""
         self.aruco_mirror_banner.hide()
         self.aruco_mirror_banner.setText("")
         self.flip_mirror_button.hide()
+        if was_latched and self.selected_sensor_mode() == "camera_aruco":
+            self._set_pill(self.aruco_status_pill, "Marker ArUco: Menunggu", "neutral")
 
     def _update_aruco_pill_visibility(
         self,

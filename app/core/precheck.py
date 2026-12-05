@@ -46,7 +46,7 @@ class PreTestChecker:
         aruco_issue: str | None = None,
         aruco_detected_id: int | None = None,
         expected_aruco_id: int = 0,
-        mirror_enabled: bool = False,
+        mirror_enabled: bool | None = None,
     ) -> PrecheckStatus:
         """Check whether lighting, body framing, scale, and ArUco marker are ready."""
         messages: list[str] = []
@@ -108,6 +108,9 @@ class PreTestChecker:
                 "Posisi tubuh, jarak, dan pencahayaan siap. Tekan Mulai Kalibrasi."
             )
 
+        resolved_mirror: bool | None = (
+            None if mirror_enabled is None else bool(mirror_enabled)
+        )
         return PrecheckStatus(
             full_body_visible=full_body_visible,
             centered=centered,
@@ -118,6 +121,7 @@ class PreTestChecker:
             messages=tuple(messages),
             aruco_issue=resolved_issue,
             aruco_detected_id=resolved_id,
+            mirror_enabled=resolved_mirror,
         )
 
 

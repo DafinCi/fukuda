@@ -940,3 +940,50 @@ def test_vision_worker_emits_mirrored_and_wrong_id_precheck_and_skips_mirror_dia
     assert cam_wrong_id.released is True
     assert detector.closed is True
 
+
+def test_vision_worker_drops_superseded_precheck_frames_after_configure(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.10)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    mirrored_marker = cv2.flip(cv2.aruco.generateImageMarker(aruco_dict, 0, 120), 1)
+    cam_frame = np.full((240, 320, 3), 240, dtype=np.uint8)
+    cam_frame[60:180, 100:220] = cv2.cvtColor(mirrored_marker, cv2.COLOR_GRAY2BGR)
+
+    cam = _ScriptedCamera(frames=[cam_frame], loop_last=True, delay_s=0.01)
+    inference_calls = 0
+
+    def _pose_trigger_reconfigure(f, ts):
+        nonlocal inference_calls
+        inference_calls += 1
+        if inference_calls == 1:
+            # Flip mirror=True mid-inference on the very first mirror=False frame
+            worker.configure(
+                camera_index=0, rotation_deg=0, mirror=True, sensor_mode="camera_aruco"
+            )
+        return _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+
+    detector = _RecordingPoseDetector(pose_fn=_pose_trigger_reconfigure)
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda _idx: cam,
+        pose_detector_factory=lambda _path: detector,
+    )
+    prechecks = []
+    worker.precheck_updated.connect(prechecks.append)
+
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_aruco")
+    worker.begin_precheck(170.0, "camera_aruco", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(
+        lambda: len(prechecks) > 0 and prechecks[-1].ready is True and prechecks[-1].aruco_visible is True,
+        timeout=4000,
+    )
+    assert not any(p.aruco_issue == "mirrored" for p in prechecks)
+
+    worker.stop_worker()
+    assert cam.released is True
+    assert detector.closed is True
+
+

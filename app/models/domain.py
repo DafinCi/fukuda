@@ -70,6 +70,7 @@ class PrecheckStatus:
     messages: tuple[str, ...]
     aruco_issue: str | None = None
     aruco_detected_id: int | None = None
+    mirror_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
