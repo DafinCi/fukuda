@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -73,6 +74,12 @@ class ParticipantScreen(QWidget):
         self.lookup_button = QPushButton("Cek NIM")
         self.session_badge_label = QLabel("Peserta Baru")
         self.session_badge_label.setProperty("pill", True)
+        self.session_badge_label.setMinimumWidth(215)
+        self.session_badge_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.session_badge_label.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
         set_status_variant(self.session_badge_label, "neutral")
         nim_row.addWidget(self.nim_input, stretch=1)
         nim_row.addWidget(self.lookup_button)
@@ -187,12 +194,20 @@ class ParticipantScreen(QWidget):
 
     def reset_form(self) -> None:
         """Clear all fields and reset active participant state."""
-        self._loaded_nim = None
-        self.current_participant = None
-        self.nim_input.clear()
-        self._clear_profile_fields()
-        self.error_label.hide()
-        self._set_badge("Peserta Baru", "neutral")
+        self.setUpdatesEnabled(False)
+        try:
+            self._loaded_nim = None
+            self.current_participant = None
+            self.nim_input.blockSignals(True)
+            try:
+                self.nim_input.clear()
+            finally:
+                self.nim_input.blockSignals(False)
+            self._clear_profile_fields()
+            self.error_label.hide()
+            self._set_badge("Peserta Baru", "neutral")
+        finally:
+            self.setUpdatesEnabled(True)
         self.participant_cleared.emit()
         self.nim_input.setFocus()
 
@@ -267,7 +282,11 @@ class ParticipantScreen(QWidget):
         self.error_label.hide()
         self.current_participant = saved
         self._loaded_nim = saved.nim
-        self.nim_input.setText(saved.nim)
+        self.nim_input.blockSignals(True)
+        try:
+            self.nim_input.setText(saved.nim)
+        finally:
+            self.nim_input.blockSignals(False)
         count = self._repo.count_sessions(saved.nim)
         self._set_badge(f"Terdaftar — {count} sesi sebelumnya", "ok")
         self.participant_saved.emit(saved)
@@ -278,16 +297,20 @@ class ParticipantScreen(QWidget):
             self.continue_requested.emit(self.current_participant)
 
     def _populate_participant(self, participant: Participant) -> None:
-        self._loaded_nim = participant.nim
-        self.current_participant = participant
-        self.name_input.setText(participant.full_name)
-        self.age_input.setText("" if participant.age is None else str(participant.age))
-        gender_idx = self.gender_combo.findData(participant.gender)
-        self.gender_combo.setCurrentIndex(gender_idx if gender_idx >= 0 else 0)
-        self.height_input.setText(f"{participant.height_cm:g}")
-        self.error_label.hide()
-        count = self._repo.count_sessions(participant.nim)
-        self._set_badge(f"Terdaftar — {count} sesi sebelumnya", "info")
+        self.setUpdatesEnabled(False)
+        try:
+            self._loaded_nim = participant.nim
+            self.current_participant = participant
+            self.name_input.setText(participant.full_name)
+            self.age_input.setText("" if participant.age is None else str(participant.age))
+            gender_idx = self.gender_combo.findData(participant.gender)
+            self.gender_combo.setCurrentIndex(gender_idx if gender_idx >= 0 else 0)
+            self.height_input.setText(f"{participant.height_cm:g}")
+            self.error_label.hide()
+            count = self._repo.count_sessions(participant.nim)
+            self._set_badge(f"Terdaftar — {count} sesi sebelumnya", "info")
+        finally:
+            self.setUpdatesEnabled(True)
         self.participant_loaded.emit(participant)
 
     def _clear_profile_fields(self) -> None:

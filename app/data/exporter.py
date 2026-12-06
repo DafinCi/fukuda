@@ -1,15 +1,15 @@
 """SPSS-ready CSV and Excel exporters for Fukuda Stepping Test sessions."""
 
+from __future__ import annotations
+
 import csv
 from pathlib import Path
-from typing import Any
-
-import openpyxl
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
+from typing import TYPE_CHECKING, Any
 
 from app.models.domain import CLINICAL_DISCLAIMER_ID, TestSessionRecord
+
+if TYPE_CHECKING:
+    from openpyxl.worksheet.worksheet import Worksheet
 
 _DANGEROUS_CELL_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -42,10 +42,15 @@ _EXPORT_HEADERS: tuple[str, ...] = (
     "Catatan Pemeriksa",
 )
 
-_HEADER_FONT = Font(bold=True, color="FFFFFF")
-_HEADER_FILL = PatternFill(fill_type="solid", start_color="1F4E78", end_color="1F4E78")
-_HEADER_ALIGNMENT = Alignment(horizontal="center", vertical="center")
-_SECTION_FONT = Font(bold=True)
+def _get_header_styles() -> tuple[Any, Any, Any, Any]:
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    return (
+        Font(bold=True, color="FFFFFF"),
+        PatternFill(fill_type="solid", start_color="1F4E78", end_color="1F4E78"),
+        Alignment(horizontal="center", vertical="center"),
+        Font(bold=True),
+    )
 
 
 def sanitize_spreadsheet_cell(value: str) -> str:
@@ -89,11 +94,16 @@ def _session_to_row(record: TestSessionRecord) -> list[Any]:
     ]
 
 
-def _style_header_row(worksheet: Worksheet) -> None:
+def _style_header_row(
+    worksheet: Worksheet,
+    header_font: Any,
+    header_fill: Any,
+    header_alignment: Any,
+) -> None:
     for cell in worksheet[1]:
-        cell.font = _HEADER_FONT
-        cell.fill = _HEADER_FILL
-        cell.alignment = _HEADER_ALIGNMENT
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = header_alignment
 
 
 def _autofit_columns(
@@ -102,6 +112,8 @@ def _autofit_columns(
     min_width: int = 12,
     max_width: int = 48,
 ) -> None:
+    from openpyxl.utils import get_column_letter
+
     for col_idx, column_cells in enumerate(worksheet.iter_cols(), start=1):
         longest = 0
         for cell in column_cells:
@@ -135,15 +147,18 @@ def export_sessions_xlsx(
     output_path: Path,
 ) -> Path:
     """Export FST test sessions to an Excel workbook with Data FST and Keterangan sheets."""
+    import openpyxl
+
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    header_font, header_fill, header_alignment, section_font = _get_header_styles()
 
     workbook = openpyxl.Workbook()
     try:
         data_ws = workbook.active
         data_ws.title = "Data FST"
         data_ws.append(list(_EXPORT_HEADERS))
-        _style_header_row(data_ws)
+        _style_header_row(data_ws, header_font, header_fill, header_alignment)
         data_ws.freeze_panes = "A2"
 
         for session in sessions:
@@ -152,7 +167,7 @@ def export_sessions_xlsx(
 
         info_ws = workbook.create_sheet(title="Keterangan")
         info_ws.append(["Bagian", "Keterangan"])
-        _style_header_row(info_ws)
+        _style_header_row(info_ws, header_font, header_fill, header_alignment)
 
         info_rows = [
             ("Disclaimer Klinis", CLINICAL_DISCLAIMER_ID),
@@ -179,7 +194,7 @@ def export_sessions_xlsx(
         ]
         for row_idx, (section, description) in enumerate(info_rows, start=2):
             info_ws.append([section, description])
-            info_ws.cell(row=row_idx, column=1).font = _SECTION_FONT
+            info_ws.cell(row=row_idx, column=1).font = section_font
 
         _autofit_columns(info_ws, min_width=18, max_width=95)
         workbook.save(path)

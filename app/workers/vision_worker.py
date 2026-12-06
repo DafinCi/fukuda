@@ -14,7 +14,7 @@ from PySide6.QtGui import QImage
 from app.config import AppConfig
 from app.core.auto_start import AutoStartTracker
 from app.core.camera import CameraStream, transform_frame
-from app.core.pose_detector import OfflinePoseDetector, draw_pose_overlay
+from app.core.pose_overlay import draw_pose_overlay
 from app.core.precheck import PreTestChecker
 from app.core.session_engine import FSTSessionEngine
 from app.models.domain import PoseFrame
@@ -64,7 +64,7 @@ class VisionWorker(QThread):
         self._pose_detector_factory = (
             pose_detector_factory
             if pose_detector_factory is not None
-            else (lambda path: OfflinePoseDetector(path))
+            else _create_default_pose_detector
         )
         self._max_consecutive_failures = int(max_consecutive_failures)
 
@@ -500,6 +500,13 @@ def _bgr_to_qimage(frame_bgr: np.ndarray) -> QImage:
         int(contiguous.strides[0]),
         QImage.Format.Format_RGB888,
     ).copy()
+
+
+def _create_default_pose_detector(model_path: Path) -> Any:
+    """Lazily import MediaPipe on the worker thread so startup never blocks."""
+    from app.core.pose_detector import OfflinePoseDetector
+
+    return OfflinePoseDetector(model_path)
 
 
 def _safe_close(resource: Any | None, method_name: str) -> None:

@@ -1,15 +1,24 @@
 """Five clinical workflow screens for the Fukuda Stepping Test desktop app."""
 
-from app.ui.screens.history_screen import HistoryScreen
-from app.ui.screens.participant_screen import ParticipantScreen
-from app.ui.screens.prep_screen import PrepScreen
-from app.ui.screens.review_screen import ReviewScreen
-from app.ui.screens.test_screen import TestScreen
+from importlib import import_module
+from typing import Any
 
-__all__ = [
-    "HistoryScreen",
-    "ParticipantScreen",
-    "PrepScreen",
-    "ReviewScreen",
-    "TestScreen",
-]
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "HistoryScreen": ("app.ui.screens.history_screen", "HistoryScreen"),
+    "ParticipantScreen": ("app.ui.screens.participant_screen", "ParticipantScreen"),
+    "PrepScreen": ("app.ui.screens.prep_screen", "PrepScreen"),
+    "ReviewScreen": ("app.ui.screens.review_screen", "ReviewScreen"),
+    "TestScreen": ("app.ui.screens.test_screen", "TestScreen"),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value

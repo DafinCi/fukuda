@@ -1,6 +1,21 @@
 """Reusable PySide6 visualization widgets."""
 
-from app.ui.widgets.metrics_chart import MetricsChart
-from app.ui.widgets.video_canvas import VideoCanvas
+from importlib import import_module
+from typing import Any
 
-__all__ = ["MetricsChart", "VideoCanvas"]
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "MetricsChart": ("app.ui.widgets.metrics_chart", "MetricsChart"),
+    "VideoCanvas": ("app.ui.widgets.video_canvas", "VideoCanvas"),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value

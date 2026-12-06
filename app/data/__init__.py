@@ -1,23 +1,26 @@
 """SQLite persistence and export helpers for the FST application."""
 
-from app.data.database import (
-    Database,
-    ParticipantRepository,
-    SessionRepository,
-    normalize_nim,
-)
-from app.data.exporter import (
-    export_sessions_csv,
-    export_sessions_xlsx,
-    sanitize_spreadsheet_cell,
-)
+from importlib import import_module
+from typing import Any
 
-__all__ = [
-    "Database",
-    "ParticipantRepository",
-    "SessionRepository",
-    "export_sessions_csv",
-    "export_sessions_xlsx",
-    "normalize_nim",
-    "sanitize_spreadsheet_cell",
-]
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "Database": ("app.data.database", "Database"),
+    "ParticipantRepository": ("app.data.database", "ParticipantRepository"),
+    "SessionRepository": ("app.data.database", "SessionRepository"),
+    "normalize_nim": ("app.data.database", "normalize_nim"),
+    "export_sessions_csv": ("app.data.exporter", "export_sessions_csv"),
+    "export_sessions_xlsx": ("app.data.exporter", "export_sessions_xlsx"),
+    "sanitize_spreadsheet_cell": ("app.data.exporter", "sanitize_spreadsheet_cell"),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value

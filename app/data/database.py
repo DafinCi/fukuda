@@ -89,6 +89,39 @@ FROM test_sessions s
 JOIN participants p ON p.nim = s.participant_nim
 """
 
+_SESSION_SUMMARY_SELECT_SQL = """
+SELECT
+    s.id,
+    s.participant_nim,
+    p.full_name AS participant_name,
+    p.age AS participant_age,
+    p.gender AS participant_gender,
+    p.height_cm AS participant_height_cm,
+    s.tested_at,
+    s.sensor_mode,
+    s.completion_status,
+    s.target_steps,
+    s.step_count,
+    s.duration_s,
+    s.cadence_spm,
+    s.final_yaw_deg,
+    s.max_abs_yaw_deg,
+    s.rotation_direction,
+    s.clinical_flag,
+    s.mean_tilt_deg,
+    s.mean_abs_tilt_deg,
+    s.max_abs_tilt_deg,
+    s.sway_range_cm,
+    s.sway_rms_cm,
+    s.est_lateral_shift_cm,
+    s.est_forward_shift_cm,
+    s.quality_notes,
+    s.examiner_notes,
+    '' AS timeseries_json
+FROM test_sessions s
+JOIN participants p ON p.nim = s.participant_nim
+"""
+
 
 def normalize_nim(nim: str) -> str:
     """Normalize a participant NIM by trimming whitespace and uppercasing."""
@@ -386,9 +419,13 @@ class SessionRepository:
         return _row_to_session_record(row) if row is not None else None
 
     def list_sessions(
-        self, query: str = "", date_prefix: str = ""
+        self,
+        query: str = "",
+        date_prefix: str = "",
+        *,
+        include_timeseries: bool = True,
     ) -> list[TestSessionRecord]:
-        """List sessions newest-first, optionally filtered by NIM/name query and date prefix."""
+        """List sessions newest-first, optionally skipping heavy timeseries JSON parsing."""
         clauses: list[str] = []
         params: list[str] = []
 
@@ -406,7 +443,8 @@ class SessionRepository:
             params.append(f"{_escape_like(cleaned_date)}%")
 
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"{_SESSION_SELECT_SQL}{where_sql} ORDER BY s.tested_at DESC, s.id DESC"
+        select_sql = _SESSION_SELECT_SQL if include_timeseries else _SESSION_SUMMARY_SELECT_SQL
+        sql = f"{select_sql}{where_sql} ORDER BY s.tested_at DESC, s.id DESC"
         rows = self._db.connection.execute(sql, params).fetchall()
         return [_row_to_session_record(row) for row in rows]
 

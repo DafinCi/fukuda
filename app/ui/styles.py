@@ -366,6 +366,8 @@ QProgressBar::chunk {
 
 def set_status_variant(widget: QWidget, variant: str) -> None:
     """Apply a semantic status variant (ok, warn, error, info, neutral) and repolish."""
+    if widget.property("statusVariant") == variant:
+        return
     widget.setProperty("statusVariant", variant)
     style = widget.style()
     if style is not None:

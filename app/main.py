@@ -14,7 +14,6 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app.config import load_config
 from app.data.database import Database
-from app.ui.main_window import MainWindow
 
 
 def configure_logging(logs_dir: Path) -> logging.Logger:
@@ -94,6 +93,8 @@ def main(*, start_camera: bool = True, show_window: bool = True) -> int:
 
             db = Database(config.db_path)
             db.initialize()
+            from app.ui.main_window import MainWindow
+
             window = MainWindow(config=config, db=db, start_camera=start_camera)
         except Exception as exc:
             if logger is not None:

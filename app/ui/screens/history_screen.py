@@ -1,9 +1,18 @@
-"""Screen 5: Saved FST session history, search/date filters, detail chart, and export."""
+"""Screen 5: Saved FST session history with Model/View table, lazy chart loading, and async export."""
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QEventLoop,
+    QModelIndex,
+    QPersistentModelIndex,
+    QSortFilterProxyModel,
+    Qt,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -14,9 +23,10 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -24,7 +34,7 @@ from PySide6.QtWidgets import (
 from app.config import AppConfig
 from app.data.database import Database, SessionRepository
 from app.data.exporter import export_sessions_csv, export_sessions_xlsx
-from app.models.domain import CLINICAL_DISCLAIMER_ID, TestSessionRecord
+from app.models.domain import CLINICAL_DISCLAIMER_ID, TestSessionRecord, TimeseriesPoint
 from app.ui.styles import (
     clinical_flag_variant,
     format_completion_status_id,
@@ -32,19 +42,181 @@ from app.ui.styles import (
     set_status_variant,
 )
 from app.ui.widgets.metrics_chart import MetricsChart
+from app.workers.background_task import run_off_main_thread
+
+_HEADERS: tuple[str, ...] = (
+    "Waktu Tes",
+    "NIM",
+    "Nama",
+    "Langkah",
+    "Yaw Akhir",
+    "Arah",
+    "Status Klinis",
+    "Mode",
+)
+_SORT_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
 
-class _NumericSortItem(QTableWidgetItem):
-    """QTableWidgetItem sorting numerically by UserRole + 1 when provided."""
+class SessionsTableModel(QAbstractTableModel):
+    """Lightweight Model/View backing store for FST history rows (zero QTableWidgetItem churn)."""
 
-    def __init__(self, display_text: str, sort_value: float) -> None:
-        super().__init__(display_text)
-        self._sort_value = float(sort_value)
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._records: list[TestSessionRecord] = []
 
-    def __lt__(self, other: QTableWidgetItem) -> bool:
-        if isinstance(other, _NumericSortItem):
-            return self._sort_value < other._sort_value
-        return super().__lt__(other)
+    def set_records(self, records: list[TestSessionRecord]) -> None:
+        self.beginResetModel()
+        self._records = list(records)
+        self.endResetModel()
+
+    def record_at(self, row: int) -> TestSessionRecord | None:
+        if 0 <= row < len(self._records):
+            return self._records[row]
+        return None
+
+    def rowCount(
+        self,
+        parent: QModelIndex | QPersistentModelIndex = QModelIndex(),
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._records)
+
+    def columnCount(
+        self,
+        parent: QModelIndex | QPersistentModelIndex = QModelIndex(),
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(_HEADERS)
+
+    def headerData(
+        self,
+        section: int,
+        orientation: Qt.Orientation,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
+            if 0 <= section < len(_HEADERS):
+                return _HEADERS[section]
+        return None
+
+    def data(
+        self,
+        index: QModelIndex | QPersistentModelIndex,
+        role: int = Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid():
+            return None
+        row = index.row()
+        col = index.column()
+        if not (0 <= row < len(self._records)):
+            return None
+
+        rec = self._records[row]
+        summary = rec.summary
+
+        if role == Qt.ItemDataRole.UserRole:
+            return rec.id
+
+        if role == _SORT_ROLE:
+            if col == 0:
+                return rec.tested_at
+            if col == 1:
+                return rec.participant_nim
+            if col == 2:
+                return rec.participant_name.lower()
+            if col == 3:
+                return float(summary.step_count)
+            if col == 4:
+                return float(summary.final_yaw_deg)
+            if col == 5:
+                return summary.rotation_direction
+            if col == 6:
+                return summary.clinical_flag
+            if col == 7:
+                return format_sensor_mode_id(summary.sensor_mode)
+            return None
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            if col == 0:
+                return rec.tested_at.replace("T", " ")
+            if col == 1:
+                return rec.participant_nim
+            if col == 2:
+                return rec.participant_name
+            if col == 3:
+                return f"{summary.step_count} / {summary.target_steps}"
+            if col == 4:
+                return f"{summary.final_yaw_deg:+.1f}°"
+            if col == 5:
+                return summary.rotation_direction
+            if col == 6:
+                return summary.clinical_flag
+            if col == 7:
+                return format_sensor_mode_id(summary.sensor_mode)
+
+        return None
+
+
+class _SessionsFilterProxyModel(QSortFilterProxyModel):
+    """In-memory NIM/name + date prefix filter and numeric sorter without SQLite stalls."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._query = ""
+        self._date_prefix = ""
+        self.setSortRole(_SORT_ROLE)
+        self.setDynamicSortFilter(True)
+
+    def set_filters(self, query: str, date_prefix: str) -> None:
+        cleaned_query = query.strip().lower()
+        cleaned_date = date_prefix.strip()
+        if cleaned_query == self._query and cleaned_date == self._date_prefix:
+            return
+        if hasattr(self, "beginFilterChange") and hasattr(self, "endFilterChange"):
+            self.beginFilterChange()
+            self._query = cleaned_query
+            self._date_prefix = cleaned_date
+            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+        else:
+            self._query = cleaned_query
+            self._date_prefix = cleaned_date
+            self.invalidateFilter()
+
+    def filterAcceptsRow(
+        self,
+        source_row: int,
+        source_parent: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        del source_parent
+        src = self.sourceModel()
+        if not isinstance(src, SessionsTableModel):
+            return True
+        rec = src.record_at(source_row)
+        if rec is None:
+            return False
+        if self._query:
+            if (
+                self._query not in rec.participant_nim.lower()
+                and self._query not in rec.participant_name.lower()
+            ):
+                return False
+        if self._date_prefix and not rec.tested_at.startswith(self._date_prefix):
+            return False
+        return True
+
+
+class _SessionsTableView(QTableView):
+    """QTableView with thin rowCount()/columnCount() convenience helpers."""
+
+    def rowCount(self) -> int:
+        model = self.model()
+        return model.rowCount() if model is not None else 0
+
+    def columnCount(self) -> int:
+        model = self.model()
+        return model.columnCount() if model is not None else 0
 
 
 class HistoryScreen(QWidget):
@@ -62,7 +234,13 @@ class HistoryScreen(QWidget):
         self._config = config
         self._repo = SessionRepository(db)
         self._sessions: list[TestSessionRecord] = []
-        self._session_map: dict[int, TestSessionRecord] = {}
+        self._timeseries_cache: dict[int, tuple[TimeseriesPoint, ...]] = {}
+        self._export_in_progress = False
+        self._active_export_loops: set[QEventLoop] = set()
+
+        self._table_model = SessionsTableModel(self)
+        self._proxy_model = _SessionsFilterProxyModel(self)
+        self._proxy_model.setSourceModel(self._table_model)
 
         self._build_ui()
         self._connect_signals()
@@ -104,31 +282,36 @@ class HistoryScreen(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left: sortable sessions table
+        # Left: virtualized sortable Model/View sessions table
         table_card = QFrame()
         table_card.setObjectName("Card")
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(10, 10, 10, 10)
 
-        self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(
-            [
-                "Waktu Tes",
-                "NIM",
-                "Nama",
-                "Langkah",
-                "Yaw Akhir",
-                "Arah",
-                "Status Klinis",
-                "Mode",
-            ]
-        )
+        self.table = _SessionsTableView()
+        self.table.setModel(self._proxy_model)
+        self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setAlternatingRowColors(False)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        for col_idx, width in (
+            (0, 138),
+            (1, 92),
+            (3, 76),
+            (4, 78),
+            (5, 64),
+            (6, 128),
+            (7, 108),
+        ):
+            self.table.setColumnWidth(col_idx, width)
+
         table_layout.addWidget(self.table)
         splitter.addWidget(table_card)
 
@@ -145,17 +328,33 @@ class HistoryScreen(QWidget):
         detail_title.setObjectName("SectionTitle")
         self.detail_flag_pill = QLabel("-")
         self.detail_flag_pill.setProperty("pill", True)
+        self.detail_flag_pill.setMinimumWidth(190)
+        self.detail_flag_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail_flag_pill.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
         set_status_variant(self.detail_flag_pill, "neutral")
         detail_header.addWidget(detail_title)
         detail_header.addStretch(1)
         detail_header.addWidget(self.detail_flag_pill)
         detail_layout.addLayout(detail_header)
 
+        # Bounded scroll area prevents summary line-count shifts from jumping detail_chart
+        detail_scroll = QScrollArea()
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        detail_scroll.setFixedHeight(148)
         self.detail_summary_label = QLabel(
             "Pilih satu sesi pada tabel untuk melihat detail dan grafik."
         )
         self.detail_summary_label.setWordWrap(True)
-        detail_layout.addWidget(self.detail_summary_label)
+        self.detail_summary_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        )
+        self.detail_summary_label.setStyleSheet("background-color: transparent;")
+        detail_scroll.setWidget(self.detail_summary_label)
+        detail_layout.addWidget(detail_scroll)
 
         self.detail_chart = MetricsChart()
         detail_layout.addWidget(self.detail_chart, stretch=1)
@@ -176,70 +375,63 @@ class HistoryScreen(QWidget):
         root.addWidget(splitter, stretch=1)
 
     def _connect_signals(self) -> None:
-        self.search_input.textChanged.connect(lambda _text: self.refresh_sessions())
-        self.date_filter_input.textChanged.connect(lambda _text: self.refresh_sessions())
+        self.search_input.textChanged.connect(lambda _text: self._apply_filters())
+        self.date_filter_input.textChanged.connect(lambda _text: self._apply_filters())
         self.refresh_button.clicked.connect(self.refresh_sessions)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        sel_model = self.table.selectionModel()
+        if sel_model is not None:
+            sel_model.selectionChanged.connect(lambda *_args: self._on_selection_changed())
         self.delete_button.clicked.connect(self._on_delete_clicked)
         self.export_csv_button.clicked.connect(lambda: self.export_csv())
         self.export_xlsx_button.clicked.connect(lambda: self.export_xlsx())
 
     def refresh_sessions(self) -> None:
-        """Query SQLite using current search/date filters and repopulate the table."""
-        query = self.search_input.text().strip()
-        date_prefix = self.date_filter_input.text().strip()
-        self._sessions = self._repo.list_sessions(query=query, date_prefix=date_prefix)
-        self._session_map = {rec.id: rec for rec in self._sessions}
+        """Query lightweight session summaries from SQLite and update Model/View cleanly."""
+        self.setUpdatesEnabled(False)
+        try:
+            self._sessions = self._repo.list_sessions(include_timeseries=False)
+            valid_ids = {rec.id for rec in self._sessions}
+            self._timeseries_cache = {
+                sid: pts for sid, pts in self._timeseries_cache.items() if sid in valid_ids
+            }
+            self._table_model.set_records(self._sessions)
+            self._apply_filters(force_select=True)
+        finally:
+            self.setUpdatesEnabled(True)
 
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(self._sessions))
-        for row_idx, rec in enumerate(self._sessions):
-            summary = rec.summary
-
-            time_item = QTableWidgetItem(rec.tested_at.replace("T", " "))
-            time_item.setData(Qt.ItemDataRole.UserRole, rec.id)
-            nim_item = QTableWidgetItem(rec.participant_nim)
-            name_item = QTableWidgetItem(rec.participant_name)
-            steps_item = _NumericSortItem(
-                f"{summary.step_count} / {summary.target_steps}",
-                float(summary.step_count),
-            )
-            yaw_item = _NumericSortItem(
-                f"{summary.final_yaw_deg:+.1f}°",
-                float(summary.final_yaw_deg),
-            )
-            dir_item = QTableWidgetItem(summary.rotation_direction)
-            flag_item = QTableWidgetItem(summary.clinical_flag)
-            mode_item = QTableWidgetItem(format_sensor_mode_id(summary.sensor_mode))
-
-            self.table.setItem(row_idx, 0, time_item)
-            self.table.setItem(row_idx, 1, nim_item)
-            self.table.setItem(row_idx, 2, name_item)
-            self.table.setItem(row_idx, 3, steps_item)
-            self.table.setItem(row_idx, 4, yaw_item)
-            self.table.setItem(row_idx, 5, dir_item)
-            self.table.setItem(row_idx, 6, flag_item)
-            self.table.setItem(row_idx, 7, mode_item)
-
-        self.table.setSortingEnabled(True)
-        if self._sessions:
-            self.table.selectRow(0)
+    def _apply_filters(self, *, force_select: bool = False) -> None:
+        self._proxy_model.set_filters(
+            self.search_input.text(),
+            self.date_filter_input.text(),
+        )
+        if self._proxy_model.rowCount() > 0:
+            if force_select or self.selected_session() is None:
+                self.table.selectRow(0)
+            else:
+                self._on_selection_changed()
         else:
+            self.table.clearSelection()
             self._clear_detail()
+
+    def _visible_sessions(self) -> list[TestSessionRecord]:
+        visible: list[TestSessionRecord] = []
+        for proxy_row in range(self._proxy_model.rowCount()):
+            src_idx = self._proxy_model.mapToSource(self._proxy_model.index(proxy_row, 0))
+            rec = self._table_model.record_at(src_idx.row())
+            if rec is not None:
+                visible.append(rec)
+        return visible
 
     def selected_session(self) -> TestSessionRecord | None:
         """Return currently selected TestSessionRecord from table, or None."""
-        selected = self.table.selectedItems()
-        if not selected:
+        sel_model = self.table.selectionModel()
+        if sel_model is None:
             return None
-        row = selected[0].row()
-        id_item = self.table.item(row, 0)
-        if id_item is None:
+        selected_rows = sel_model.selectedRows()
+        if not selected_rows:
             return None
-        session_id = id_item.data(Qt.ItemDataRole.UserRole)
-        if session_id is None:
-            return None
-        return self._session_map.get(int(session_id))
+        src_idx = self._proxy_model.mapToSource(selected_rows[0])
+        return self._table_model.record_at(src_idx.row())
 
     def _on_selection_changed(self) -> None:
         record = self.selected_session()
@@ -249,37 +441,56 @@ class HistoryScreen(QWidget):
         self._render_detail(record)
 
     def _clear_detail(self) -> None:
-        self.detail_flag_pill.setText("-")
-        set_status_variant(self.detail_flag_pill, "neutral")
-        self.detail_summary_label.setText(
-            "Tidak ada sesi yang dipilih atau cocok dengan filter."
-        )
-        self.detail_chart.clear()
-        self.delete_button.setEnabled(False)
+        self.setUpdatesEnabled(False)
+        try:
+            self.detail_flag_pill.setText("-")
+            set_status_variant(self.detail_flag_pill, "neutral")
+            self.detail_summary_label.setText(
+                "Tidak ada sesi yang dipilih atau cocok dengan filter."
+            )
+            self.detail_chart.clear()
+            self.delete_button.setEnabled(False)
+        finally:
+            self.setUpdatesEnabled(True)
+
+    def _load_timeseries_for(self, rec: TestSessionRecord) -> tuple[TimeseriesPoint, ...]:
+        if rec.summary.timeseries:
+            return rec.summary.timeseries
+        cached = self._timeseries_cache.get(rec.id)
+        if cached is not None:
+            return cached
+        full = self._repo.get_session(rec.id)
+        points = full.summary.timeseries if full is not None else ()
+        self._timeseries_cache[rec.id] = points
+        return points
 
     def _render_detail(self, rec: TestSessionRecord) -> None:
-        s = rec.summary
-        self.detail_flag_pill.setText(f"Referensi: {s.clinical_flag}")
-        set_status_variant(self.detail_flag_pill, clinical_flag_variant(s.clinical_flag))
+        self.setUpdatesEnabled(False)
+        try:
+            s = rec.summary
+            self.detail_flag_pill.setText(f"Referensi: {s.clinical_flag}")
+            set_status_variant(self.detail_flag_pill, clinical_flag_variant(s.clinical_flag))
 
-        lines = [
-            f"Peserta: {rec.participant_name} ({rec.participant_nim}) | Tinggi: {rec.participant_height_cm:g} cm",
-            f"Waktu Tes: {rec.tested_at.replace('T', ' ')} | Mode: {format_sensor_mode_id(s.sensor_mode)}",
-            f"Langkah: {s.step_count} / {s.target_steps} ({format_completion_status_id(s.completion_status)}) | "
-            f"Durasi: {s.duration_s:.1f} dtk | Kadensi: {s.cadence_spm:.1f} /mnt",
-            f"Yaw Akhir: {s.final_yaw_deg:+.1f}° ({s.rotation_direction}) | Maks |Yaw|: {s.max_abs_yaw_deg:.1f}°",
-            f"Tilt Rata-rata: {s.mean_tilt_deg:+.1f}° | Abs: {s.mean_abs_tilt_deg:.1f}° | Puncak: {s.max_abs_tilt_deg:.1f}°",
-            f"Sway: Rentang {s.sway_range_cm:.1f} cm | RMS {s.sway_rms_cm:.1f} cm",
-            f"Estimasi Geser Samping: {s.est_lateral_shift_cm:+.1f} cm | Estimasi Geser Maju: {s.est_forward_shift_cm:+.1f} cm",
-        ]
-        if s.quality_notes:
-            lines.append(f"Catatan Kualitas: {s.quality_notes}")
-        if rec.examiner_notes:
-            lines.append(f"Catatan Pemeriksa: {rec.examiner_notes}")
+            lines = [
+                f"Peserta: {rec.participant_name} ({rec.participant_nim}) | Tinggi: {rec.participant_height_cm:g} cm",
+                f"Waktu Tes: {rec.tested_at.replace('T', ' ')} | Mode: {format_sensor_mode_id(s.sensor_mode)}",
+                f"Langkah: {s.step_count} / {s.target_steps} ({format_completion_status_id(s.completion_status)}) | "
+                f"Durasi: {s.duration_s:.1f} dtk | Kadensi: {s.cadence_spm:.1f} /mnt",
+                f"Yaw Akhir: {s.final_yaw_deg:+.1f}° ({s.rotation_direction}) | Maks |Yaw|: {s.max_abs_yaw_deg:.1f}°",
+                f"Tilt Rata-rata: {s.mean_tilt_deg:+.1f}° | Abs: {s.mean_abs_tilt_deg:.1f}° | Puncak: {s.max_abs_tilt_deg:.1f}°",
+                f"Sway: Rentang {s.sway_range_cm:.1f} cm | RMS {s.sway_rms_cm:.1f} cm",
+                f"Estimasi Geser Samping: {s.est_lateral_shift_cm:+.1f} cm | Estimasi Geser Maju: {s.est_forward_shift_cm:+.1f} cm",
+            ]
+            if s.quality_notes:
+                lines.append(f"Catatan Kualitas: {s.quality_notes}")
+            if rec.examiner_notes:
+                lines.append(f"Catatan Pemeriksa: {rec.examiner_notes}")
 
-        self.detail_summary_label.setText("\n".join(lines))
-        self.detail_chart.set_timeseries(s.timeseries)
-        self.delete_button.setEnabled(True)
+            self.detail_summary_label.setText("\n".join(lines))
+            self.detail_chart.set_timeseries(self._load_timeseries_for(rec))
+            self.delete_button.setEnabled(True)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _on_delete_clicked(self) -> None:
         record = self.selected_session()
@@ -295,6 +506,7 @@ class HistoryScreen(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
         if self._repo.delete_session(record.id):
+            self._timeseries_cache.pop(record.id, None)
             self.show_status(f"Sesi #{record.id} telah dihapus dari database.")
             self.session_deleted.emit(record.id)
             self.refresh_sessions()
@@ -328,7 +540,11 @@ class HistoryScreen(QWidget):
         exporter_fn,
         output_path: Path | None,
     ) -> Path | None:
-        if not self._sessions and output_path is None:
+        if self._export_in_progress:
+            return None
+
+        sessions_to_export = self._visible_sessions()
+        if not sessions_to_export and output_path is None:
             self.show_status("Belum ada data sesi yang dapat diekspor.", is_error=True)
             return None
 
@@ -349,20 +565,43 @@ class HistoryScreen(QWidget):
             if target.suffix.lower() != f".{extension}":
                 target = target.with_suffix(f".{extension}")
 
+        self._export_in_progress = True
+        self.export_csv_button.setEnabled(False)
+        self.export_xlsx_button.setEnabled(False)
+        self.show_status(f"Mengekspor {len(sessions_to_export)} sesi ke {target.name}...")
         try:
-            written = exporter_fn(self._sessions, target)
-        except OSError as exc:
-            self.show_status(
-                f"Gagal mengekspor berkas ke {target}: {exc}. "
-                "Pastikan file tidak sedang dibuka di aplikasi lain.",
-                is_error=True,
+            completed, written, error = run_off_main_thread(
+                lambda: exporter_fn(sessions_to_export, target),
+                active_loops=self._active_export_loops,
             )
+        finally:
+            self._export_in_progress = False
+            self.export_csv_button.setEnabled(True)
+            self.export_xlsx_button.setEnabled(True)
+
+        if not completed:
             return None
 
+        if error is not None:
+            if isinstance(error, OSError):
+                self.show_status(
+                    f"Gagal mengekspor berkas ke {target}: {error}. "
+                    "Pastikan file tidak sedang dibuka di aplikasi lain.",
+                    is_error=True,
+                )
+                return None
+            raise error
+
         self.show_status(
-            f"Berhasil mengekspor {len(self._sessions)} sesi ke {written}"
+            f"Berhasil mengekspor {len(sessions_to_export)} sesi ke {written}"
         )
         return written
+
+    def cancel_background_tasks(self) -> None:
+        """Quit any pending local export event loop cleanly when closing."""
+        for loop in list(self._active_export_loops):
+            if loop.isRunning():
+                loop.quit()
 
     def clear_status(self) -> None:
         """Hide any previous status banner."""

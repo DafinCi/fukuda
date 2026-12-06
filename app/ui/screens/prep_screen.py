@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -90,6 +91,7 @@ class PrepScreen(QWidget):
         self.auto_countdown_overlay.setObjectName("CountdownOverlay")
         self.auto_countdown_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.auto_countdown_overlay.setWordWrap(True)
+        self.auto_countdown_overlay.setMaximumWidth(420)
         self.auto_countdown_overlay.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents,
             True,
@@ -210,11 +212,8 @@ class PrepScreen(QWidget):
         ):
             ctrl_layout.addWidget(pill)
 
-        self.precheck_messages_label = QLabel("Menunggu analisis frame kamera...")
-        self.precheck_messages_label.setObjectName("MutedLabel")
-        self.precheck_messages_label.setWordWrap(True)
-        ctrl_layout.addWidget(self.precheck_messages_label)
-
+        # Keep sticky ArUco mirror banner & 1-click button above the variable-height
+        # precheck messages label so changing requirement bullets never shift them vertically.
         self.aruco_mirror_banner = QLabel()
         self.aruco_mirror_banner.setObjectName("WarningBanner")
         self.aruco_mirror_banner.setWordWrap(True)
@@ -225,6 +224,11 @@ class PrepScreen(QWidget):
         self.flip_mirror_button.setProperty("role", "warning")
         self.flip_mirror_button.hide()
         ctrl_layout.addWidget(self.flip_mirror_button)
+
+        self.precheck_messages_label = QLabel("Menunggu analisis frame kamera...")
+        self.precheck_messages_label.setObjectName("MutedLabel")
+        self.precheck_messages_label.setWordWrap(True)
+        ctrl_layout.addWidget(self.precheck_messages_label)
 
         self.override_checkbox = QCheckBox(
             "Lewati pemeriksaan otomatis (Mode Darurat)"
@@ -261,6 +265,11 @@ class PrepScreen(QWidget):
     def _make_pill(self, text: str) -> QLabel:
         pill = QLabel(text)
         pill.setProperty("pill", True)
+        pill.setMinimumHeight(30)
+        pill.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
         set_status_variant(pill, "neutral")
         return pill
 
@@ -330,6 +339,13 @@ class PrepScreen(QWidget):
             f"{self._participant.height_cm:g} cm | Target {self._target_steps} langkah"
         )
         set_status_variant(self.participant_banner, "info")
+
+    def set_camera_probing(self, probing: bool) -> None:
+        """Show non-blocking probing state while camera devices are enumerated off-thread."""
+        busy = bool(probing)
+        self.refresh_cameras_button.setEnabled(not busy)
+        self.camera_combo.setEnabled(not busy)
+        self.refresh_cameras_button.setText("Mencari..." if busy else "Refresh Kamera")
 
     def set_cameras(self, devices: Sequence[Any]) -> None:
         """Populate camera dropdown while preserving current selection if available."""
@@ -419,60 +435,82 @@ class PrepScreen(QWidget):
 
     def reset_precheck(self) -> None:
         """Reset all readiness indicators back to waiting state."""
-        self._precheck_ready = False
-        self._clear_mirror_warning()
-        self._set_pill(self.body_status_pill, "Seluruh Tubuh: Menunggu", "neutral")
-        self._set_pill(self.center_status_pill, "Posisi di Tengah: Menunggu", "neutral")
-        self._set_pill(self.scale_status_pill, "Jarak & Skala: Menunggu", "neutral")
-        self._set_pill(self.lighting_status_pill, "Pencahayaan: Menunggu", "neutral")
-        self._update_aruco_pill_visibility(None)
-        self.precheck_messages_label.setText(
-            "Posisikan peserta di depan kamera lalu pastikan semua lampu indikator hijau."
-        )
-        self.reset_auto_start_ui()
-        self._refresh_start_button()
+        self.setUpdatesEnabled(False)
+        try:
+            self._precheck_ready = False
+            self._clear_mirror_warning()
+            self._set_pill(self.body_status_pill, "Seluruh Tubuh: Menunggu", "neutral")
+            self._set_pill(self.center_status_pill, "Posisi di Tengah: Menunggu", "neutral")
+            self._set_pill(self.scale_status_pill, "Jarak & Skala: Menunggu", "neutral")
+            self._set_pill(self.lighting_status_pill, "Pencahayaan: Menunggu", "neutral")
+            self._update_aruco_pill_visibility(None)
+            self.precheck_messages_label.setText(
+                "Posisikan peserta di depan kamera lalu pastikan semua lampu indikator hijau."
+            )
+            self.reset_auto_start_ui()
+            self._refresh_start_button()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def update_precheck(self, status: PrecheckStatus) -> None:
         """Update readiness indicator pills and Indonesian messages from VisionWorker."""
         if status.mirror_enabled is not None and status.mirror_enabled != self.is_mirrored():
             return
-        self._set_pill(
-            self.body_status_pill,
-            "Seluruh Tubuh: Terlihat" if status.full_body_visible else "Seluruh Tubuh: Belum Lengkap",
-            "ok" if status.full_body_visible else "error",
-        )
-        self._set_pill(
-            self.center_status_pill,
-            "Posisi di Tengah: OK" if status.centered else "Posisi di Tengah: Geser ke Tengah",
-            "ok" if status.centered else "warn",
-        )
-        self._set_pill(
-            self.scale_status_pill,
-            "Jarak & Skala: OK" if status.scale_ok else "Jarak & Skala: Sesuaikan Jarak",
-            "ok" if status.scale_ok else "warn",
-        )
-        self._set_pill(
-            self.lighting_status_pill,
-            "Pencahayaan: OK" if status.lighting_ok else "Pencahayaan: Terlalu Gelap",
-            "ok" if status.lighting_ok else "error",
-        )
-        mirror_msg = next(
-            (m for m in status.messages if "terbalik cermin" in m.lower()),
-            "",
-        )
-        self._update_aruco_pill_visibility(
-            status.aruco_visible,
-            aruco_issue=status.aruco_issue,
-            aruco_detected_id=status.aruco_detected_id,
-            mirror_message=mirror_msg,
-        )
+        self.setUpdatesEnabled(False)
+        try:
+            self._set_pill(
+                self.body_status_pill,
+                "Seluruh Tubuh: Terlihat" if status.full_body_visible else "Seluruh Tubuh: Belum Lengkap",
+                "ok" if status.full_body_visible else "error",
+            )
+            self._set_pill(
+                self.center_status_pill,
+                "Posisi di Tengah: OK" if status.centered else "Posisi di Tengah: Geser ke Tengah",
+                "ok" if status.centered else "warn",
+            )
+            self._set_pill(
+                self.scale_status_pill,
+                "Jarak & Skala: OK" if status.scale_ok else "Jarak & Skala: Sesuaikan Jarak",
+                "ok" if status.scale_ok else "warn",
+            )
+            self._set_pill(
+                self.lighting_status_pill,
+                "Pencahayaan: OK" if status.lighting_ok else "Pencahayaan: Terlalu Gelap",
+                "ok" if status.lighting_ok else "error",
+            )
+            mirror_msg = next(
+                (m for m in status.messages if "terbalik cermin" in m.lower()),
+                "",
+            )
+            self._update_aruco_pill_visibility(
+                status.aruco_visible,
+                aruco_issue=status.aruco_issue,
+                aruco_detected_id=status.aruco_detected_id,
+                mirror_message=mirror_msg,
+            )
 
-        self._precheck_ready = bool(status.ready)
-        if status.messages:
-            self.precheck_messages_label.setText("\n".join(f"• {m}" for m in status.messages))
-        else:
-            self.precheck_messages_label.setText("Pemeriksaan siap.")
-        self._refresh_start_button()
+            self._precheck_ready = bool(status.ready)
+            if self._mirror_warning_latched and status.messages:
+                filtered_messages = [
+                    m
+                    for m in status.messages
+                    if "terbalik cermin" not in m.lower()
+                    and "belum terdeteksi. pastikan kartu aruco" not in m.lower()
+                ]
+                msg_text = (
+                    "\n".join(f"• {m}" for m in filtered_messages)
+                    if filtered_messages
+                    else "• Posisi tubuh siap — gunakan tombol di atas untuk menyesuaikan Cermin Horizontal."
+                )
+            elif status.messages:
+                msg_text = "\n".join(f"• {m}" for m in status.messages)
+            else:
+                msg_text = "Pemeriksaan siap."
+            if self.precheck_messages_label.text() != msg_text:
+                self.precheck_messages_label.setText(msg_text)
+            self._refresh_start_button()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def _flip_button_label(self) -> str:
         if self.mirror_checkbox.isChecked():
@@ -561,7 +599,8 @@ class PrepScreen(QWidget):
             self._set_pill(self.aruco_status_pill, "Marker ArUco: Belum Terdeteksi", "error")
 
     def _set_pill(self, label: QLabel, text: str, variant: str) -> None:
-        label.setText(text)
+        if label.text() != text:
+            label.setText(text)
         set_status_variant(label, variant)
 
     def _refresh_start_button(self) -> None:

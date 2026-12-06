@@ -1515,5 +1515,117 @@ def test_prep_screen_ignores_stale_precheck_status_from_previous_mirror_state(
     win.close()
 
 
+def test_prep_screen_flip_mirror_button_stays_fixed_when_precheck_messages_change(
+    qtbot, tmp_path: Path
+):
+    from PySide6.QtWidgets import QApplication
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.waitExposed(win)
+
+    win.participant_screen.nim_input.setText("220804")
+    win.participant_screen.name_input.setText("Tia")
+    win.participant_screen.height_input.setText("161")
+    win.participant_screen.continue_button.click()
+    QApplication.processEvents()
+
+    prep = win.prep_screen
+    prep.aruco_radio.setChecked(True)
+    mirror_msg = (
+        "Marker ArUco terdeteksi terbalik cermin (umum pada kamera depan/DroidCam). "
+        "Klik 'Aktifkan Cermin Horizontal Sekarang' atau pakai kamera belakang / "
+        "matikan Mirror di DroidCam (pastikan kertas cetak tidak terbalik)."
+    )
+
+    # Frame 1: only mirrored ArUco warning
+    workers[0].precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=True,
+            centered=True,
+            scale_ok=True,
+            lighting_ok=True,
+            aruco_visible=False,
+            ready=False,
+            messages=(mirror_msg,),
+            aruco_issue="mirrored",
+            aruco_detected_id=0,
+            mirror_enabled=False,
+        )
+    )
+    QApplication.processEvents()
+    banner_y1 = prep.aruco_mirror_banner.y()
+    btn_y1 = prep.flip_mirror_button.y()
+    assert btn_y1 > prep.aruco_status_pill.y()
+    assert prep.precheck_messages_label.y() > btn_y1
+
+    # Frame 2: all 5 requirements fail simultaneously (long multi-line list)
+    workers[0].precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=False,
+            centered=False,
+            scale_ok=False,
+            lighting_ok=False,
+            aruco_visible=False,
+            ready=False,
+            messages=(
+                "Pencahayaan terlalu gelap. Tambah lampu ruangan agar tubuh terlihat jelas.",
+                "Seluruh tubuh dari bahu hingga pergelangan kaki harus terlihat jelas dan tidak terpotong.",
+                "Posisi peserta kurang di tengah layar. Geser ke bagian tengah frame.",
+                "Peserta terlalu dekat dengan kamera. Mundur lebih jauh agar tubuh tidak terpotong.",
+                mirror_msg,
+            ),
+            aruco_issue="mirrored",
+            aruco_detected_id=0,
+            mirror_enabled=False,
+        )
+    )
+    QApplication.processEvents()
+    banner_y2 = prep.aruco_mirror_banner.y()
+    btn_y2 = prep.flip_mirror_button.y()
+    assert banner_y2 == banner_y1
+    assert btn_y2 == btn_y1
+    assert prep.precheck_messages_label.y() > btn_y2
+    assert "terbalik cermin" not in prep.precheck_messages_label.text().lower()
+    assert "pencahayaan terlalu gelap" in prep.precheck_messages_label.text().lower()
+
+    # Frame 3: subsequent sticky not_found with 2 warnings keeps identical button Y
+    workers[0].precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=False,
+            centered=True,
+            scale_ok=True,
+            lighting_ok=False,
+            aruco_visible=False,
+            ready=False,
+            messages=(
+                "Pencahayaan terlalu gelap. Tambah lampu ruangan agar tubuh terlihat jelas.",
+                "Tubuh peserta belum terdeteksi. Pastikan seluruh badan menghadap kamera.",
+            ),
+            aruco_issue=None,
+            aruco_detected_id=None,
+            mirror_enabled=False,
+        )
+    )
+    QApplication.processEvents()
+    assert prep.aruco_mirror_banner.y() == banner_y1
+    assert prep.flip_mirror_button.y() == btn_y1
+    assert prep.precheck_messages_label.y() > btn_y1
+    win.close()
+
+
+
 
 

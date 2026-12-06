@@ -4,7 +4,7 @@ from collections.abc import Sequence
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPaintEvent, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from app.models.domain import TimeseriesPoint
@@ -212,8 +212,7 @@ class MetricsChart(QWidget):
         pts = [QPointF(to_x(t), to_y(v)) for t, v in zip(times, values)]
         if len(pts) >= 2:
             painter.setPen(QPen(line_color, 2.2))
-            for idx in range(len(pts) - 1):
-                painter.drawLine(pts[idx], pts[idx + 1])
+            painter.drawPolyline(QPolygonF(pts))
 
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(line_color)

@@ -1,11 +1,22 @@
 """Modular orientation sensor abstractions and Phase 1 implementations."""
 
-from app.sensors.aruco_provider import ArucoOrientationProvider
-from app.sensors.base import OrientationProvider
-from app.sensors.pose_provider import PoseOrientationProvider
+from importlib import import_module
+from typing import Any
 
-__all__ = [
-    "ArucoOrientationProvider",
-    "OrientationProvider",
-    "PoseOrientationProvider",
-]
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "ArucoOrientationProvider": ("app.sensors.aruco_provider", "ArucoOrientationProvider"),
+    "OrientationProvider": ("app.sensors.base", "OrientationProvider"),
+    "PoseOrientationProvider": ("app.sensors.pose_provider", "PoseOrientationProvider"),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name), attr_name)
+    globals()[name] = value
+    return value

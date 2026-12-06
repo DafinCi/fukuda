@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -57,6 +58,7 @@ class TestScreen(QWidget):
         self.countdown_overlay.setObjectName("CountdownOverlay")
         self.countdown_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.countdown_overlay.setWordWrap(True)
+        self.countdown_overlay.setMaximumWidth(420)
         self.countdown_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.countdown_overlay.hide()
 
@@ -86,6 +88,10 @@ class TestScreen(QWidget):
         self.step_counter_label = QLabel(f"0 / {self._target_steps}")
         self.step_counter_label.setObjectName("StepCounterLabel")
         self.step_counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.step_counter_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
         panel_layout.addWidget(self.step_counter_label)
 
         self.step_progress = QProgressBar()
@@ -97,6 +103,11 @@ class TestScreen(QWidget):
         self.direction_label = QLabel("● Netral")
         self.direction_label.setObjectName("DirectionBanner")
         self.direction_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.direction_label.setMinimumHeight(42)
+        self.direction_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
         panel_layout.addWidget(self.direction_label)
 
         # Telemetry grid (Yaw, Tilt, Sway, Elapsed)
@@ -140,6 +151,11 @@ class TestScreen(QWidget):
     ) -> QLabel:
         card = QFrame()
         card.setObjectName("MetricCard")
+        card.setMinimumHeight(68)
+        card.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
         layout = QVBoxLayout(card)
         layout.setContentsMargins(10, 8, 10, 8)
         layout.setSpacing(2)
@@ -169,59 +185,85 @@ class TestScreen(QWidget):
 
     def show_calibrating(self, target_steps: int, duration_s: float = 3.0) -> None:
         """Initialize the 3-second calibration countdown overlay."""
-        self._target_steps = max(1, int(target_steps))
-        self.step_counter_label.setText(f"0 / {self._target_steps}")
-        self.step_progress.setRange(0, self._target_steps)
-        self.step_progress.setValue(0)
-        self.direction_label.setText("● Netral")
-        self.yaw_value_label.setText("0.0°")
-        self.tilt_value_label.setText("0.0°")
-        self.sway_value_label.setText("0.0 cm")
-        self.elapsed_value_label.setText("0.0 dtk")
-        self.warnings_banner.hide()
-        self.manual_stop_button.setEnabled(False)
+        self.setUpdatesEnabled(False)
+        try:
+            self._target_steps = max(1, int(target_steps))
+            self.step_counter_label.setText(f"0 / {self._target_steps}")
+            self.step_progress.setRange(0, self._target_steps)
+            self.step_progress.setValue(0)
+            self.direction_label.setText("● Netral")
+            self.yaw_value_label.setText("0.0°")
+            self.tilt_value_label.setText("0.0°")
+            self.sway_value_label.setText("0.0 cm")
+            self.elapsed_value_label.setText("0.0 dtk")
+            self.warnings_banner.hide()
+            self.manual_stop_button.setEnabled(False)
 
-        secs = max(1, int(math.ceil(duration_s)))
-        self.countdown_overlay.setText(
-            f"KALIBRASI DIAM — {secs}\n"
-            "Berdiri tegak diam, kedua lengan lurus ke depan, tutup mata."
-        )
-        self.countdown_overlay.show()
+            secs = max(1, int(math.ceil(duration_s)))
+            self.countdown_overlay.setText(
+                f"KALIBRASI DIAM — {secs}\n"
+                "Berdiri tegak diam, kedua lengan lurus ke depan, tutup mata."
+            )
+            self.countdown_overlay.show()
+        finally:
+            self.setUpdatesEnabled(True)
 
     def update_live_metrics(self, metrics: LiveMetrics) -> None:
         """Refresh giant step counter, anatomical arrow, and countdown overlay."""
-        target = max(1, int(metrics.target_steps))
-        self._target_steps = target
-        self.step_counter_label.setText(f"{metrics.step_count} / {target}")
-        self.step_progress.setRange(0, target)
-        self.step_progress.setValue(min(metrics.step_count, target))
+        self.setUpdatesEnabled(False)
+        try:
+            target = max(1, int(metrics.target_steps))
+            self._target_steps = target
+            step_text = f"{metrics.step_count} / {target}"
+            if self.step_counter_label.text() != step_text:
+                self.step_counter_label.setText(step_text)
+            if self.step_progress.maximum() != target:
+                self.step_progress.setRange(0, target)
+            clamped_steps = min(metrics.step_count, target)
+            if self.step_progress.value() != clamped_steps:
+                self.step_progress.setValue(clamped_steps)
 
-        if metrics.rotation_direction == "Kiri":
-            self.direction_label.setText("◀ Kiri (Anatomi)")
-        elif metrics.rotation_direction == "Kanan":
-            self.direction_label.setText("Kanan (Anatomi) ▶")
-        else:
-            self.direction_label.setText("● Netral")
+            if metrics.rotation_direction == "Kiri":
+                dir_text = "◀ Kiri (Anatomi)"
+            elif metrics.rotation_direction == "Kanan":
+                dir_text = "Kanan (Anatomi) ▶"
+            else:
+                dir_text = "● Netral"
+            if self.direction_label.text() != dir_text:
+                self.direction_label.setText(dir_text)
 
-        self.yaw_value_label.setText(f"{metrics.yaw_deg:+.1f}°")
-        self.tilt_value_label.setText(f"{metrics.tilt_deg:+.1f}°")
-        self.sway_value_label.setText(f"{metrics.sway_cm:+.1f} cm")
-        self.elapsed_value_label.setText(f"{metrics.elapsed_s:.1f} dtk")
+            for lbl, txt in (
+                (self.yaw_value_label, f"{metrics.yaw_deg:+.1f}°"),
+                (self.tilt_value_label, f"{metrics.tilt_deg:+.1f}°"),
+                (self.sway_value_label, f"{metrics.sway_cm:+.1f} cm"),
+                (self.elapsed_value_label, f"{metrics.elapsed_s:.1f} dtk"),
+            ):
+                if lbl.text() != txt:
+                    lbl.setText(txt)
 
-        if metrics.state == "CALIBRATING":
-            secs = max(1, int(math.ceil(max(0.0, metrics.calibration_remaining_s))))
-            self.countdown_overlay.setText(
-                f"KALIBRASI DIAM — {secs}\n"
-                "Tetap berdiri diam dan tutup mata..."
-            )
-            self.countdown_overlay.show()
-            self.manual_stop_button.setEnabled(False)
-        else:
-            self.countdown_overlay.hide()
-            self.manual_stop_button.setEnabled(metrics.state == "RUNNING")
+            if metrics.state == "CALIBRATING":
+                secs = max(1, int(math.ceil(max(0.0, metrics.calibration_remaining_s))))
+                overlay_text = (
+                    f"KALIBRASI DIAM — {secs}\n"
+                    "Tetap berdiri diam dan tutup mata..."
+                )
+                if self.countdown_overlay.text() != overlay_text:
+                    self.countdown_overlay.setText(overlay_text)
+                if self.countdown_overlay.isHidden():
+                    self.countdown_overlay.show()
+                self.manual_stop_button.setEnabled(False)
+            else:
+                if not self.countdown_overlay.isHidden():
+                    self.countdown_overlay.hide()
+                self.manual_stop_button.setEnabled(metrics.state == "RUNNING")
 
-        if metrics.quality_warnings:
-            self.warnings_banner.setText("\n".join(metrics.quality_warnings))
-            self.warnings_banner.show()
-        else:
-            self.warnings_banner.hide()
+            if metrics.quality_warnings:
+                warn_text = "\n".join(metrics.quality_warnings)
+                if self.warnings_banner.text() != warn_text:
+                    self.warnings_banner.setText(warn_text)
+                if self.warnings_banner.isHidden():
+                    self.warnings_banner.show()
+            elif not self.warnings_banner.isHidden():
+                self.warnings_banner.hide()
+        finally:
+            self.setUpdatesEnabled(True)

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +47,12 @@ class ReviewScreen(QWidget):
         self.participant_summary_label.setObjectName("MutedLabel")
         self.clinical_flag_pill = QLabel("-")
         self.clinical_flag_pill.setProperty("pill", True)
+        self.clinical_flag_pill.setMinimumWidth(190)
+        self.clinical_flag_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clinical_flag_pill.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Fixed,
+        )
         set_status_variant(self.clinical_flag_pill, "neutral")
         top_row.addWidget(title)
         top_row.addSpacing(12)
@@ -127,6 +134,11 @@ class ReviewScreen(QWidget):
     ) -> tuple[QLabel, QLabel]:
         card = QFrame()
         card.setObjectName("MetricCard")
+        card.setMinimumHeight(74)
+        card.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed,
+        )
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(4)
@@ -152,55 +164,59 @@ class ReviewScreen(QWidget):
         participant: Participant | None = None,
     ) -> None:
         """Populate review cards, chart, clinical status, and clear previous notes."""
-        self._summary = summary
-        self.notes_input.clear()
+        self.setUpdatesEnabled(False)
+        try:
+            self._summary = summary
+            self.notes_input.clear()
 
-        if participant is not None:
-            self.participant_summary_label.setText(
-                f"Peserta: {participant.full_name} ({participant.nim}) — Tinggi {participant.height_cm:g} cm"
+            if participant is not None:
+                self.participant_summary_label.setText(
+                    f"Peserta: {participant.full_name} ({participant.nim}) — Tinggi {participant.height_cm:g} cm"
+                )
+            else:
+                self.participant_summary_label.setText("Ringkasan Sesi Pengukuran")
+
+            self.clinical_flag_pill.setText(f"Referensi: {summary.clinical_flag}")
+            set_status_variant(
+                self.clinical_flag_pill,
+                clinical_flag_variant(summary.clinical_flag),
             )
-        else:
-            self.participant_summary_label.setText("Ringkasan Sesi Pengukuran")
 
-        self.clinical_flag_pill.setText(f"Referensi: {summary.clinical_flag}")
-        set_status_variant(
-            self.clinical_flag_pill,
-            clinical_flag_variant(summary.clinical_flag),
-        )
+            self.steps_value_label.setText(
+                f"{summary.step_count} / {summary.target_steps} langkah\n"
+                f"({format_completion_status_id(summary.completion_status)})"
+            )
+            self.duration_value_label.setText(
+                f"{summary.duration_s:.1f} dtk\n{summary.cadence_spm:.1f} langkah/mnt"
+            )
+            self.yaw_value_label.setText(
+                f"{summary.final_yaw_deg:+.1f}° ({summary.rotation_direction})\n"
+                f"Maks |Yaw|: {summary.max_abs_yaw_deg:.1f}°"
+            )
+            self.tilt_value_label.setText(
+                f"Rata-rata: {summary.mean_tilt_deg:+.1f}° | Abs: {summary.mean_abs_tilt_deg:.1f}°\n"
+                f"Puncak |Tilt|: {summary.max_abs_tilt_deg:.1f}°"
+            )
+            self.sway_value_label.setText(
+                f"Rentang: {summary.sway_range_cm:.1f} cm\nRMS: {summary.sway_rms_cm:.1f} cm"
+            )
+            self.lateral_shift_value_label.setText(
+                f"{summary.est_lateral_shift_cm:+.1f} cm\n(Perkiraan lateral)"
+            )
+            self.forward_shift_value_label.setText(
+                f"{summary.est_forward_shift_cm:+.1f} cm\n(Perkiraan maju)"
+            )
+            self.sensor_value_label.setText(
+                f"{format_sensor_mode_id(summary.sensor_mode)}\n"
+                + ("Ada catatan kualitas" if summary.quality_notes else "Pelacakan normal")
+            )
 
-        self.steps_value_label.setText(
-            f"{summary.step_count} / {summary.target_steps} langkah\n"
-            f"({format_completion_status_id(summary.completion_status)})"
-        )
-        self.duration_value_label.setText(
-            f"{summary.duration_s:.1f} dtk\n{summary.cadence_spm:.1f} langkah/mnt"
-        )
-        self.yaw_value_label.setText(
-            f"{summary.final_yaw_deg:+.1f}° ({summary.rotation_direction})\n"
-            f"Maks |Yaw|: {summary.max_abs_yaw_deg:.1f}°"
-        )
-        self.tilt_value_label.setText(
-            f"Rata-rata: {summary.mean_tilt_deg:+.1f}° | Abs: {summary.mean_abs_tilt_deg:.1f}°\n"
-            f"Puncak |Tilt|: {summary.max_abs_tilt_deg:.1f}°"
-        )
-        self.sway_value_label.setText(
-            f"Rentang: {summary.sway_range_cm:.1f} cm\nRMS: {summary.sway_rms_cm:.1f} cm"
-        )
-        self.lateral_shift_value_label.setText(
-            f"{summary.est_lateral_shift_cm:+.1f} cm\n(Perkiraan lateral)"
-        )
-        self.forward_shift_value_label.setText(
-            f"{summary.est_forward_shift_cm:+.1f} cm\n(Perkiraan maju)"
-        )
-        self.sensor_value_label.setText(
-            f"{format_sensor_mode_id(summary.sensor_mode)}\n"
-            + ("Ada catatan kualitas" if summary.quality_notes else "Pelacakan normal")
-        )
+            if summary.quality_notes:
+                self.quality_notes_label.setText(f"Catatan Kualitas: {summary.quality_notes}")
+                self.quality_notes_label.show()
+            else:
+                self.quality_notes_label.hide()
 
-        if summary.quality_notes:
-            self.quality_notes_label.setText(f"Catatan Kualitas: {summary.quality_notes}")
-            self.quality_notes_label.show()
-        else:
-            self.quality_notes_label.hide()
-
-        self.metrics_chart.set_timeseries(summary.timeseries)
+            self.metrics_chart.set_timeseries(summary.timeseries)
+        finally:
+            self.setUpdatesEnabled(True)
