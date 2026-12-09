@@ -341,3 +341,148 @@ def test_aruco_provider_diagnoses_mirrored_wrong_id_and_skips_flip_when_disabled
     assert provider.last_diagnostic == "not_found"
     assert provider.last_detected_id is None
 
+
+def test_aruco_ippe_resists_noisy_pose_flip_at_3_5m(monkeypatch):
+    from app.sensors.base import estimate_focal_px
+
+    provider = ArucoOrientationProvider(marker_size_m=0.14, ema_alpha=1.0, lens_profile="webcam")
+    width, height = 1280, 720
+    focal = estimate_focal_px(width, height, "webcam")
+    cam_mtx = np.array(
+        [[focal, 0.0, width / 2.0], [0.0, focal, height / 2.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    half = 0.07
+    obj_pts = np.array(
+        [[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]],
+        dtype=np.float64,
+    )
+    th = np.deg2rad(20.0)
+    r_true = np.array(
+        [[np.cos(th), 0.0, np.sin(th)], [0.0, 1.0, 0.0], [-np.sin(th), 0.0, np.cos(th)]],
+        dtype=np.float64,
+    ) @ np.diag([1.0, -1.0, -1.0])
+    rvec_true, _ = cv2.Rodrigues(r_true)
+    t_true = np.array([[0.0], [0.0], [3.5]], dtype=np.float64)
+    projected, _ = cv2.projectPoints(obj_pts, rvec_true, t_true, cam_mtx, None)
+    base_corners = projected.reshape(1, 4, 2)
+
+    rng = np.random.default_rng(42)
+    current_corners = {"arr": base_corners.copy()}
+
+    class _NoisyDetector:
+        def detectMarkers(self, _gray):
+            return (current_corners["arr"].astype(np.float32),), np.array([[0]], dtype=np.int32), None
+
+    monkeypatch.setattr(provider, "_detector", _NoisyDetector())
+    dummy_gray = np.full((height, width), 200, dtype=np.uint8)
+
+    # Seed with clean +20 deg frame
+    seed = provider.update(dummy_gray, None, 0.0)
+    assert seed is not None and seed.yaw_deg > 10.0
+
+    flips = 0
+    trials = 200
+    for i in range(trials):
+        jitter = rng.normal(0.0, 0.35, size=(1, 4, 2))
+        current_corners["arr"] = base_corners + jitter
+        sample = provider.update(dummy_gray, None, 0.1 + i * 0.03)
+        assert sample is not None
+        if sample.yaw_deg < -2.0:
+            flips += 1
+
+    assert (flips / trials) < 0.02
+
+    # NaN / empty IPPE result falls back cleanly to SOLVEPNP_ITERATIVE
+    orig_generic = cv2.solvePnPGeneric
+    monkeypatch.setattr(
+        cv2,
+        "solvePnPGeneric",
+        lambda *args, **kwargs: (False, [], [], None),
+    )
+    current_corners["arr"] = base_corners.copy()
+    iter_sample = provider.update(dummy_gray, None, 9.0)
+    assert iter_sample is not None and iter_sample.yaw_deg > 10.0
+    monkeypatch.setattr(cv2, "solvePnPGeneric", orig_generic)
+
+
+def test_aruco_pose_occlusion_reacquisition_has_no_ema_jump_and_separates_zero_offsets():
+    provider = ArucoOrientationProvider(marker_size_m=0.14, ema_alpha=0.3)
+    provider.set_dual_zero_offset(
+        aruco_yaw_deg=10.0,
+        aruco_tilt_deg=0.0,
+        pose_yaw_deg=-8.0,
+        pose_tilt_deg=0.0,
+    )
+
+    neutral_aruco = _render_projected_aruco(yaw_deg=10.0, distance_m=1.5)
+    neutral_pose = _pose_with_turn(yaw_rad=np.deg2rad(-8.0))
+    s_start = provider.update(neutral_aruco, neutral_pose, 0.0)
+    assert s_start is not None
+    assert abs(s_start.yaw_deg) < 2.5
+
+    blank = np.full((480, 640, 3), 255, dtype=np.uint8)
+    s_occ_neutral = provider.update(blank, neutral_pose, 0.1)
+    assert s_occ_neutral is not None and provider.last_used_fallback is True
+    assert abs(s_occ_neutral.yaw_deg) < 2.5
+
+    # Rotate +40 deg relative while occluded (pose_raw = +32 deg)
+    rotated_pose = _pose_with_turn(yaw_rad=np.deg2rad(32.0))
+    last_occ = None
+    for i in range(25):
+        last_occ = provider.update(blank, rotated_pose, 0.2 + i * 0.05)
+    assert last_occ is not None
+    assert last_occ.yaw_deg == pytest.approx(40.0, abs=3.0)
+
+    # Re-acquire ArUco at +40 deg relative (aruco_raw = +50 deg) -> zero EMA jump!
+    rotated_aruco = _render_projected_aruco(yaw_deg=50.0, distance_m=1.5)
+    s_reacq = provider.update(rotated_aruco, rotated_pose, 2.0)
+    assert s_reacq is not None and provider.last_used_fallback is False
+    assert abs(s_reacq.yaw_deg - last_occ.yaw_deg) < 3.0
+
+
+def test_aruco_precheck_detects_upside_down_or_90deg_rotated_card_and_prioritizes_mirror_over_wrong_id():
+    provider = ArucoOrientationProvider(marker_size_m=0.14, marker_id=0)
+
+    upside_down = _render_projected_aruco(marker_id=0, yaw_deg=0.0, tilt_deg=180.0)
+    assert provider.update(upside_down, None, 1.0, diagnose_mirror=True) is None
+    assert provider.last_diagnostic == "rotated"
+
+    sideways = _render_projected_aruco(marker_id=0, yaw_deg=0.0, tilt_deg=90.0)
+    assert provider.update(sideways, _pose_with_turn(), 2.0, diagnose_mirror=True) is None
+    assert provider.last_diagnostic == "rotated"
+
+    # Composite image with BOTH unmirrored wrong ID 5 and mirrored target ID 0 -> must prioritize "mirrored"
+    wrong_id5 = _render_projected_aruco(marker_id=5, yaw_deg=0.0, width=320, height=480)
+    mir_id0 = cv2.flip(_render_projected_aruco(marker_id=0, yaw_deg=0.0, width=320, height=480), 1)
+    composite = np.hstack([wrong_id5, mir_id0])
+    assert provider.update(composite, None, 3.0, diagnose_mirror=True) is None
+    assert provider.last_diagnostic == "mirrored"
+    assert provider.last_detected_id == 0
+
+
+def test_pose_provider_uses_world_landmarks_for_yaw_when_present():
+    provider = PoseOrientationProvider(ema_alpha=1.0)
+    yaw_rad = np.deg2rad(30.0)
+    dx = 0.20 * np.cos(yaw_rad)
+    dz = 0.20 * np.sin(yaw_rad)
+    world_lm = {
+        "left_shoulder": Landmark2D(x=dx, y=-0.4, z=-dz, visibility=0.95),
+        "right_shoulder": Landmark2D(x=-dx, y=-0.4, z=dz, visibility=0.95),
+        "left_hip": Landmark2D(x=0.8 * dx, y=0.0, z=-0.8 * dz, visibility=0.95),
+        "right_hip": Landmark2D(x=-0.8 * dx, y=0.0, z=0.8 * dz, visibility=0.95),
+    }
+    # 2D landmarks deliberately have z=0.0 (zero yaw) so only world_landmarks gives +30 deg
+    pose_2d_flat = _pose_with_turn(yaw_rad=0.0, tilt_rad=0.0, frame_width=720, frame_height=1280)
+    pose = PoseFrame(
+        timestamp_s=1.0,
+        landmarks=pose_2d_flat.landmarks,
+        frame_width=pose_2d_flat.frame_width,
+        frame_height=pose_2d_flat.frame_height,
+        world_landmarks=world_lm,
+    )
+    sample = provider.update(None, pose, 1.0)
+    assert sample is not None
+    assert sample.yaw_deg == pytest.approx(30.0, abs=1.0)
+
+

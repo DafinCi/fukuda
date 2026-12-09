@@ -37,17 +37,22 @@ class PoseOrientationProvider:
         width = float(pose.frame_width) if pose.frame_width > 0 else 1.0
         height = float(pose.frame_height) if pose.frame_height > 0 else 1.0
 
+        world = pose.world_landmarks or {}
         shoulder = _pair_angles(
             pose.landmarks.get("left_shoulder"),
             pose.landmarks.get("right_shoulder"),
             width=width,
             height=height,
+            left_world=world.get("left_shoulder"),
+            right_world=world.get("right_shoulder"),
         )
         hip = _pair_angles(
             pose.landmarks.get("left_hip"),
             pose.landmarks.get("right_hip"),
             width=width,
             height=height,
+            left_world=world.get("left_hip"),
+            right_world=world.get("right_hip"),
         )
 
         if shoulder is not None and hip is not None:
@@ -98,29 +103,13 @@ def _pair_angles(
     *,
     width: float,
     height: float,
+    left_world: Landmark2D | None = None,
+    right_world: Landmark2D | None = None,
 ) -> tuple[float, float, float] | None:
     """Compute ``(yaw_rad, tilt_rad, mean_visibility)`` from a left/right landmark pair."""
-    if left is None or right is None:
+    if not (_is_valid_landmark(left) and _is_valid_landmark(right)):
         return None
-    if not all(
-        math.isfinite(v)
-        for v in (
-            left.x,
-            left.y,
-            left.z,
-            left.visibility,
-            right.x,
-            right.y,
-            right.z,
-            right.visibility,
-        )
-    ):
-        return None
-    if (
-        left.visibility < _MIN_LANDMARK_VISIBILITY
-        or right.visibility < _MIN_LANDMARK_VISIBILITY
-    ):
-        return None
+    assert left is not None and right is not None
 
     # MediaPipe x and z share width-normalized scale; y is height-normalized.
     dx = left.x - right.x
@@ -130,6 +119,13 @@ def _pair_angles(
         return None
 
     yaw_rad = math.atan2(dz, dx)
+    if _is_valid_landmark(left_world) and _is_valid_landmark(right_world):
+        assert left_world is not None and right_world is not None
+        wdx = left_world.x - right_world.x
+        wdz = right_world.z - left_world.z
+        wspan_xz = math.hypot(wdx, wdz)
+        if math.isfinite(wspan_xz) and wspan_xz >= _MIN_VECTOR_NORM:
+            yaw_rad = math.atan2(wdz, wdx)
 
     # Convert frontal coordinates to isotropic pixel space so 16:9 and 9:16 match.
     span_px = span_xz * width
@@ -138,6 +134,19 @@ def _pair_angles(
 
     visibility = 0.5 * (left.visibility + right.visibility)
     return yaw_rad, tilt_rad, visibility
+
+
+def _is_valid_landmark(lm: Landmark2D | None) -> bool:
+    if lm is None:
+        return False
+    if not (
+        math.isfinite(lm.x)
+        and math.isfinite(lm.y)
+        and math.isfinite(lm.z)
+        and math.isfinite(lm.visibility)
+    ):
+        return False
+    return lm.visibility >= _MIN_LANDMARK_VISIBILITY
 
 
 def _blend_angles(a_rad: float, w_a: float, b_rad: float, w_b: float) -> float:
