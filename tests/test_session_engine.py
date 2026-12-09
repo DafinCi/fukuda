@@ -1,5 +1,6 @@
 """Tests for FST session state machine, clinical classification, and metrics aggregation."""
 
+from dataclasses import replace
 import math
 
 import pytest
@@ -46,7 +47,8 @@ def _pose(
 def _calibrate(engine: FSTSessionEngine, start_t: float = 0.0) -> float:
     engine.start_calibration(start_t)
     t = start_t
-    for i in range(32):
+    done_cal = False
+    for i in range(120):
         t = start_t + i * 0.1
         _, event = engine.process_frame(
             _pose(t),
@@ -54,8 +56,13 @@ def _calibrate(engine: FSTSessionEngine, start_t: float = 0.0) -> float:
             t,
         )
         if event == "calibration_done":
+            done_cal = True
+            if engine.state == "RUNNING":
+                return t
+        elif event == "running_started":
+            assert done_cal is True
             return t
-    raise AssertionError("Calibration did not finish within expected window")
+    raise AssertionError("Calibration/countdown did not finish within expected window")
 
 
 def test_clinical_and_direction_boundary_contracts():
@@ -155,7 +162,8 @@ def test_engine_locks_snapshot_at_target_steps_and_ignores_post_completion_movem
 
 
 def test_manual_stop_with_zero_steps_and_zero_duration_is_safe():
-    engine = FSTSessionEngine(load_config())
+    fast_cfg = replace(load_config(), start_countdown_duration_s=0.0)
+    engine = FSTSessionEngine(fast_cfg)
     engine.begin_precheck(
         participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=50
     )
@@ -174,7 +182,7 @@ def test_manual_stop_with_zero_steps_and_zero_duration_is_safe():
     assert summary.sway_rms_cm == 0.0
 
     # Immediate stop right at calibration completion (duration_s == 0.0, empty samples)
-    engine2 = FSTSessionEngine(load_config())
+    engine2 = FSTSessionEngine(fast_cfg)
     engine2.begin_precheck(
         participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=50
     )
@@ -193,7 +201,7 @@ def test_manual_stop_with_zero_steps_and_zero_duration_is_safe():
     assert zero_dur_summary.max_abs_yaw_deg == 0.0
 
     # Negative duration due to clock skew must clamp cleanly to 0.0 without ZeroDivisionError
-    engine3 = FSTSessionEngine(load_config())
+    engine3 = FSTSessionEngine(fast_cfg)
     engine3.begin_precheck(
         participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=50
     )
@@ -329,13 +337,14 @@ def test_anatomical_sway_sign_forward_shift_and_quality_notes():
     summary = engine.get_summary()
     assert summary is not None
     assert summary.completion_status == "completed"
-    # Final hip_x=0.45 -> (0.5 - 0.45) * 640 * cm_per_px > 0 (anatomical Right)
-    expected_lat = (0.5 - 0.45) * 640.0 * baseline.cm_per_px
+    # Final hip_x=0.45 at scale=1.2 -> perspective-corrected (0.5 - 0.45) * 640 * cm_per_px / 1.2 > 0
+    expected_lat = (0.5 - 0.45) * 640.0 * baseline.cm_per_px / 1.2
     assert summary.est_lateral_shift_cm == pytest.approx(expected_lat, rel=1e-4)
-    assert summary.sway_range_cm == pytest.approx(2.0 * abs(expected_lat), rel=1e-4)
+    assert summary.sway_range_cm > 0.0
     assert summary.sway_rms_cm > 0.0
-    # Torso grew 1.2x -> 300 * (1 - 1/1.2) = 50 cm forward
-    assert summary.est_forward_shift_cm == pytest.approx(50.0, rel=1e-3)
+    # Torso grew 1.2x -> baseline_distance_cm * (1 - 1/1.2)
+    expected_fwd = baseline.baseline_distance_cm * (1.0 - 1.0 / 1.2)
+    assert summary.est_forward_shift_cm == pytest.approx(expected_fwd, rel=1e-3)
     assert "ArUco" in summary.quality_notes
     assert "lutut" in summary.quality_notes.lower()
 
@@ -393,3 +402,139 @@ def test_state_guards_cancel_and_missing_frames_resilience():
     assert idle_ev is None
     with pytest.raises(RuntimeError):
         engine.start_calibration(5.0)
+
+
+def test_engine_ready_countdown_unwraps_past_180_eliminates_phantom_shift_detrends_sway_and_locks_2step_median():
+    # 1. READY_COUNTDOWN stays 0 steps / 0 duration until running_started
+    cfg_cd = replace(load_config(), calibration_duration_s=0.5, start_countdown_duration_s=2.0)
+    eng = FSTSessionEngine(cfg_cd)
+    eng.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=4)
+    eng.start_calibration(0.0)
+    events: list[str] = []
+    for k in range(6):
+        t = k * 0.1
+        live, ev = eng.process_frame(_pose(t), OrientationSample(t, 0.0, 0.0, 0.9, "camera_pose"), t)
+        if ev:
+            events.append(ev)
+    assert events == ["calibration_done"]
+    assert eng.state == "READY_COUNTDOWN"
+
+    # During READY_COUNTDOWN (0.5..2.4), stepping is ignored and duration remains 0.0
+    for k in range(1, 20):
+        t = 0.5 + k * 0.1
+        live, ev = eng.process_frame(
+            _pose(t, left_lift=0.08 if k % 2 else 0.0),
+            OrientationSample(t, 0.0, 0.0, 0.9, "camera_pose"),
+            t,
+        )
+        assert ev is None
+        assert eng.state == "READY_COUNTDOWN"
+        assert live.step_count == 0
+        assert live.elapsed_s == 0.0
+        assert live.calibration_remaining_s > 0.0
+
+    live_start, ev_start = eng.process_frame(
+        _pose(2.5), OrientationSample(2.5, 0.0, 0.0, 0.9, "camera_pose"), 2.5
+    )
+    assert ev_start == "running_started"
+    assert eng.state == "RUNNING"
+
+    # 2. Monotonic Right rotation crossing +180 deg (+45 -> +110 -> +165 -> -165 wrapped)
+    yaws = [45.0, 110.0, 165.0, -165.0]
+    t = 2.6
+    for i, yaw_val in enumerate(yaws):
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            eng.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift),
+                OrientationSample(t, yaw_val, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    summary_rot = eng.get_summary()
+    assert summary_rot is not None
+    assert summary_rot.final_yaw_deg == pytest.approx(195.0, abs=0.5)
+    assert summary_rot.rotation_direction == "Kanan"
+    assert summary_rot.clinical_flag == "Deviasi Signifikan"
+    # Duration excludes the 2.0 s READY_COUNTDOWN
+    assert summary_rot.duration_s == pytest.approx(t - 0.25 - 2.5, abs=0.05)
+
+    # 3. Off-axis straight forward walk (hip_x_0 = 0.40, scale 1.0 -> 1.4) has ZERO phantom lateral shift
+    fast_cfg = replace(load_config(), calibration_duration_s=0.5, start_countdown_duration_s=0.0)
+    eng_persp = FSTSessionEngine(fast_cfg)
+    eng_persp.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=4)
+    eng_persp.start_calibration(0.0)
+    for k in range(6):
+        eng_persp.process_frame(_pose(k * 0.1, hip_x=0.40), OrientationSample(k * 0.1, 0.0, 0.0, 0.9, "camera_pose"), k * 0.1)
+    t = 0.6
+    for i in range(4):
+        s_t = 1.0 + 0.1 * (i + 1)
+        # Pinhole projection of constant world X: (0.5 - u_t) = (0.5 - 0.40) * s_t
+        u_t = 0.5 - 0.10 * s_t
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            eng_persp.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift, hip_x=u_t, scale=s_t),
+                OrientationSample(t, 0.0, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    s_persp = eng_persp.get_summary()
+    assert s_persp is not None
+    assert abs(s_persp.est_lateral_shift_cm) < 0.5
+
+    # 4. Linear diagonal drift with zero oscillation yields large lateral shift and ~0 detrended sway
+    eng_drift = FSTSessionEngine(fast_cfg)
+    eng_drift.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=4)
+    eng_drift.start_calibration(0.0)
+    for k in range(6):
+        eng_drift.process_frame(_pose(k * 0.1, hip_x=0.50), OrientationSample(k * 0.1, 0.0, 0.0, 0.9, "camera_pose"), k * 0.1)
+    t = 0.6
+    for i in range(4):
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            dt = t - 0.6
+            u_t = 0.50 - 0.02 * dt
+            eng_drift.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift, hip_x=u_t, scale=1.0),
+                OrientationSample(t, 0.0, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    s_drift = eng_drift.get_summary()
+    assert s_drift is not None
+    assert s_drift.est_lateral_shift_cm > 10.0
+    assert s_drift.sway_rms_cm < 0.2
+
+    # 5. Single-frame yaw spike (+75 deg) on airborne frame of final step is rejected by 2-step landing median lock
+    eng_med = FSTSessionEngine(fast_cfg)
+    eng_med.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=4)
+    eng_med.start_calibration(0.0)
+    for k in range(6):
+        eng_med.process_frame(_pose(k * 0.1), OrientationSample(k * 0.1, 0.0, 0.0, 0.9, "camera_pose"), k * 0.1)
+    t = 0.6
+    for i in range(3):
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            eng_med.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift),
+                OrientationSample(t, 20.0, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    # Step 4 airborne frame has +75 deg spike -> engine waits for landing before finalizing!
+    eng_med.process_frame(
+        _pose(t, right_lift=0.08),
+        OrientationSample(t, 75.0, 0.0, 0.9, "camera_pose"),
+        t,
+    )
+    assert eng_med.state == "RUNNING"
+    eng_med.process_frame(
+        _pose(t + 0.25, right_lift=0.0),
+        OrientationSample(t + 0.25, 20.0, 0.0, 0.9, "camera_pose"),
+        t + 0.25,
+    )
+    assert eng_med.state == "REVIEW"
+    s_med = eng_med.get_summary()
+    assert s_med is not None
+    assert s_med.final_yaw_deg == pytest.approx(20.0, abs=0.5)

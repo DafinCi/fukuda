@@ -52,7 +52,7 @@ def test_calibration_scales_adaptively_for_short_and_tall_participants():
         assert done is True
         assert remaining == 0.0
         base = cal.finalize()
-        assert abs(base.cm_per_px * base.height_px - height_cm) < 0.5
+        assert abs(base.cm_per_px * base.height_px - (height_cm * 0.897)) < 0.5
         assert abs(base.baseline_yaw_deg - 4.0) < 0.1
         assert abs(base.baseline_tilt_deg - (-1.5)) < 0.1
         assert abs(base.baseline_hip_center_x - 0.52 * 640.0) < 0.5
@@ -204,10 +204,14 @@ def test_step_counter_hysteresis_min_interval_and_same_foot_occlusion_recovery()
     # Same-foot (right again) after > 1.2s timeout from last step at 2.2 -> allowed at 3.5 (dt = 1.3s)
     assert counter.update(_standing_pose(3.5, right_lift=0.05), 3.5) == 3
 
-    # Out-of-frame ankle coordinate (y > 1.0) also engages knee fallback even if visibility is high
-    cropped_pose = _standing_pose(3.8, left_lift=0.08, ankle_vis=0.95)
-    cropped_pose.landmarks["left_ankle"] = Landmark2D(0.56, 1.05, 0.0, 0.95)
-    assert counter.update(cropped_pose, 3.8) == 4
+    # Out-of-frame ankle coordinate (y > 1.0) across 3 consecutive frames engages knee fallback
+    for dt_idx, ts_val in enumerate((3.74, 3.77, 3.80)):
+        cropped_pose = _standing_pose(ts_val, left_lift=0.08, ankle_vis=0.95)
+        cropped_pose.landmarks["left_ankle"] = Landmark2D(0.56, 1.05, 0.0, 0.95)
+        count = counter.update(cropped_pose, ts_val)
+        if dt_idx < 2:
+            assert counter.used_knee_fallback is False
+    assert count == 4
     assert counter.used_knee_fallback is True
 
 
@@ -329,3 +333,88 @@ def test_step_counter_compensates_forward_and_backward_drift_perspective_scale()
         )
         == 1
     )
+
+
+def test_calibration_applies_anthropometric_span_fraction_and_aruco_requirement():
+    # Ear-visible pose uses 0.897 fraction
+    cal_ear = CalibrationEngine(participant_height_cm=170.0, duration_s=1.0)
+    cal_ear.start(0.0)
+    for i in range(6):
+        cal_ear.add_sample(
+            _standing_pose(i * 0.2),
+            OrientationSample(i * 0.2, 179.0 if i % 2 == 0 else -179.0, 0.0, 0.9, "camera_pose"),
+            i * 0.2,
+        )
+    base_ear = cal_ear.finalize()
+    assert base_ear.cm_per_px == pytest.approx((170.0 * 0.897) / base_ear.height_px)
+    # Circular mean across +/-180 deg wrap-around stays near +/-180, NOT 0.0
+    assert abs(abs(base_ear.baseline_yaw_deg) - 180.0) < 0.5
+
+    # Nose-only pose (occluded ears) uses 0.876 fraction
+    cal_nose = CalibrationEngine(participant_height_cm=170.0, duration_s=1.0)
+    cal_nose.start(0.0)
+    for i in range(6):
+        p = _standing_pose(i * 0.2)
+        p.landmarks["left_ear"] = Landmark2D(0.53, 0.15, 0.0, 0.1)
+        p.landmarks["right_ear"] = Landmark2D(0.47, 0.15, 0.0, 0.1)
+        cal_nose.add_sample(p, OrientationSample(i * 0.2, 0.0, 0.0, 0.9, "camera_pose"), i * 0.2)
+    base_nose = cal_nose.finalize()
+    assert base_nose.cm_per_px == pytest.approx((170.0 * 0.876) / base_nose.height_px)
+
+    # require_aruco=True fails if fewer than 5 frames had real ArUco detection
+    cal_aruco = CalibrationEngine(participant_height_cm=170.0, duration_s=1.0, require_aruco=True)
+    cal_aruco.start(0.0)
+    for i in range(6):
+        cal_aruco.add_sample(
+            _standing_pose(i * 0.2),
+            OrientationSample(i * 0.2, 5.0, 0.0, 0.9, "camera_pose"),
+            i * 0.2,
+            aruco_valid=False,
+        )
+    with pytest.raises(ValueError, match="ArUco"):
+        cal_aruco.finalize()
+
+
+def test_step_counter_fixes_fast_latch_drop_1frame_knee_flicker_low_lift_and_side_occlusion():
+    cal = CalibrationEngine(participant_height_cm=170.0, duration_s=1.0)
+    cal.start(0.0)
+    for i in range(6):
+        cal.add_sample(_standing_pose(i * 0.2), None, i * 0.2)
+    baseline = cal.finalize()
+
+    # 1. Fast latch fix: Left @ 1.00s, Right lifts at 1.20s (< 1.25s) and stays UP at 1.28s (>= 1.25s)
+    fast = StepCounter(baseline, min_interval_s=0.25)
+    assert fast.update(_standing_pose(1.00, left_lift=0.05), 1.00) == 1
+    assert fast.update(_standing_pose(1.10, left_lift=0.00), 1.10) == 1
+    assert fast.update(_standing_pose(1.20, right_lift=0.05), 1.20) == 1  # blocked by min_interval, stays DOWN
+    assert fast.update(_standing_pose(1.28, right_lift=0.05), 1.28) == 2  # still up -> counted once dt >= 0.25!
+    assert fast.update(_standing_pose(1.40, right_lift=0.00), 1.40) == 2
+    assert fast.update(_standing_pose(1.75, left_lift=0.05), 1.75) == 3
+
+    # 2. 1-frame ankle visibility dip mid-air must NOT trigger knee fallback or double count
+    flicker = StepCounter(baseline, min_interval_s=0.25)
+    assert flicker.update(_standing_pose(1.00, left_lift=0.05, ankle_vis=0.95), 1.00) == 1
+    assert flicker.update(_standing_pose(1.05, left_lift=0.05, ankle_vis=0.10), 1.05) == 1
+    assert flicker.used_knee_fallback is False
+    assert flicker.update(_standing_pose(1.10, left_lift=0.05, ankle_vis=0.95), 1.10) == 1
+    assert flicker.update(_standing_pose(1.25, left_lift=0.00, ankle_vis=0.95), 1.25) == 1
+    assert flicker.used_knee_fallback is False
+
+    # 3. Dual sensitivity: ~0.057 normalized lift (approx 4.8 cm) ignored in "standard", counted in "low_lift"
+    small_lift = 0.020  # 0.020 / 0.35 = 0.0571 (between 0.052 and 0.075)
+    std_counter = StepCounter(baseline, min_interval_s=0.25, sensitivity="standard")
+    low_counter = StepCounter(baseline, min_interval_s=0.25, sensitivity="low_lift")
+    assert std_counter.update(_standing_pose(1.0, left_lift=small_lift), 1.0) == 0
+    assert low_counter.update(_standing_pose(1.0, left_lift=small_lift), 1.0) == 1
+
+    # 4. Sideways ~90 deg self-occlusion: right leg invisible (vis=0.1), left leg stepping every 1.0s
+    side_counter = StepCounter(baseline, min_interval_s=0.25)
+    t = 1.0
+    for expected in range(1, 5):
+        for lift in (0.05, 0.0):
+            p = _standing_pose(t, left_lift=lift)
+            p.landmarks["right_ankle"] = Landmark2D(0.44, 0.85, 0.0, 0.1)
+            p.landmarks["right_knee"] = Landmark2D(0.44, 0.68, 0.0, 0.1)
+            side_counter.update(p, t)
+            t += 0.5
+    assert side_counter.step_count == 4
