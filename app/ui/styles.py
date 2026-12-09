@@ -1,5 +1,7 @@
 """Clinical light theme stylesheet and UI formatting helpers."""
 
+import math
+
 from PySide6.QtWidgets import QWidget
 
 from app.models.domain import format_completion_status_label, format_sensor_mode_label
@@ -393,3 +395,14 @@ def format_sensor_mode_id(sensor_mode: str) -> str:
 def format_completion_status_id(completion_status: str) -> str:
     """Translate internal completion_status identifiers into Indonesian labels."""
     return format_completion_status_label(completion_status)
+
+
+def format_clinical_angle_deg(value_deg: float) -> str:
+    """Format clinical angle with extra precision near 5 deg and 30 deg thresholds."""
+    val = float(value_deg)
+    if not math.isfinite(val) or val == 0.0:
+        return "+0.0°"
+    abs_val = abs(val)
+    if (4.95 <= abs_val < 5.0) or (29.95 <= abs_val < 30.0):
+        return f"{val:+.2f}°"
+    return f"{val:+.1f}°"

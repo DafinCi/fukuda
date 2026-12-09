@@ -228,3 +228,58 @@ def test_new_config_defaults_user_settings_and_focal_estimation():
     assert circular_mean_deg([]) == 0.0
 
 
+def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatter(tmp_path: Path):
+    from app.data.settings_store import SettingsStore
+    from app.models.domain import UserSettings
+    from app.ui.styles import format_clinical_angle_deg
+
+    settings_path = tmp_path / "data" / "settings.json"
+    store = SettingsStore(settings_path)
+
+    # Missing file -> defaults
+    assert store.load() == UserSettings()
+
+    # Round-trip save & load
+    custom = UserSettings(
+        camera_index=1,
+        rotation_deg=90,
+        unmirror_input=True,
+        preview_mirror=True,
+        sensor_mode="camera_aruco",
+        lens_profile="phone",
+        auto_start_enabled=True,
+        target_steps=30,
+        muted=True,
+        step_sensitivity="low_lift",
+    )
+    store.save(custom)
+    assert store.load() == custom
+
+    # Corrupt JSON -> defaults cleanly without raising
+    settings_path.write_text("{corrupt json", encoding="utf-8")
+    assert store.load() == UserSettings()
+
+    # Out-of-range / invalid values -> sanitized to safe defaults
+    settings_path.write_text(
+        '{"camera_index": -3, "rotation_deg": 45, "target_steps": -5, '
+        '"sensor_mode": "bad", "lens_profile": "wide", "step_sensitivity": "fast"}',
+        encoding="utf-8",
+    )
+    sanitized = store.load()
+    assert sanitized.camera_index == 0
+    assert sanitized.rotation_deg == 0
+    assert sanitized.target_steps == 50
+    assert sanitized.sensor_mode == "camera_pose"
+    assert sanitized.lens_profile == "auto"
+    assert sanitized.step_sensitivity == "standard"
+
+    # Boundary-safe clinical angle formatter
+    assert format_clinical_angle_deg(29.96) == "+29.96°"
+    assert format_clinical_angle_deg(-29.96) == "-29.96°"
+    assert format_clinical_angle_deg(-4.96) == "-4.96°"
+    assert format_clinical_angle_deg(4.95) == "+4.95°"
+    assert format_clinical_angle_deg(30.0) == "+30.0°"
+    assert format_clinical_angle_deg(-12.34) == "-12.3°"
+    assert format_clinical_angle_deg(-0.0) == "+0.0°"
+
+

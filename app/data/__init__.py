@@ -7,6 +7,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Database": ("app.data.database", "Database"),
     "ParticipantRepository": ("app.data.database", "ParticipantRepository"),
     "SessionRepository": ("app.data.database", "SessionRepository"),
+    "SettingsStore": ("app.data.settings_store", "SettingsStore"),
     "normalize_nim": ("app.data.database", "normalize_nim"),
     "export_sessions_csv": ("app.data.exporter", "export_sessions_csv"),
     "export_sessions_xlsx": ("app.data.exporter", "export_sessions_xlsx"),
