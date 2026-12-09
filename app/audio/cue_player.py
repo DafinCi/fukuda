@@ -11,6 +11,7 @@ DEFAULT_CUE_NAMES: tuple[str, ...] = (
     "setengah",
     "selesai",
     "siap_beep",
+    "gagal",
 )
 
 

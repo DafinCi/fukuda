@@ -19,13 +19,14 @@ from app.core.precheck import PreTestChecker
 from app.core.session_engine import FSTSessionEngine
 from app.models.domain import PoseFrame
 from app.sensors.aruco_provider import ArucoOrientationProvider
-from app.sensors.base import OrientationProvider
+from app.sensors.base import SUPPORTED_LENS_PROFILES, OrientationProvider
 from app.sensors.pose_provider import PoseOrientationProvider
 
 _FRAME_EMIT_INTERVAL_S = 0.04  # <= 25 FPS UI preview throttle
 _RETRY_SLEEP_MS = 15
 _SUPPORTED_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 _SUPPORTED_SENSOR_MODES: tuple[str, ...] = ("camera_pose", "camera_aruco")
+_SUPPORTED_SENSITIVITIES: tuple[str, ...] = ("standard", "low_lift")
 
 
 class VisionWorker(QThread):
@@ -76,7 +77,9 @@ class VisionWorker(QThread):
         self._desired_rotation_deg = 0
         self._desired_mirror = False
         self._active_sensor_mode = "camera_pose"
-        self._last_precheck_args: tuple[float, str, int | None] | None = None
+        self._lens_profile = _validate_lens_profile(config.lens_profile)
+        self._step_sensitivity = _validate_step_sensitivity(config.step_sensitivity)
+        self._last_precheck_args: tuple[float, str, int | None, str, str] | None = None
 
         self._engine = FSTSessionEngine(config)
         self._auto_start = AutoStartTracker(
@@ -87,19 +90,20 @@ class VisionWorker(QThread):
         )
         self._pose_provider = PoseOrientationProvider()
         self._aruco_provider = ArucoOrientationProvider(
-            marker_size_m=config.aruco_marker_size_m
+            marker_size_m=config.aruco_marker_size_m,
+            lens_profile=self._lens_profile,
         )
         self._prechecker = PreTestChecker(require_aruco=False)
 
-    @Slot(int, int, bool, str)
     def configure(
         self,
         camera_index: int,
         rotation_deg: int,
         mirror: bool,
         sensor_mode: str,
+        lens_profile: str | None = None,
     ) -> None:
-        """Thread-safely update camera index, frame orientation, and active sensor mode."""
+        """Thread-safely update camera index, frame orientation, sensor mode, and lens profile."""
         idx = int(camera_index)
         if idx < 0:
             raise ValueError(f"Indeks kamera tidak boleh negatif: {camera_index!r}")
@@ -111,18 +115,24 @@ class VisionWorker(QThread):
             )
 
         mode = _validate_sensor_mode(sensor_mode)
+        resolved_lens = (
+            _validate_lens_profile(lens_profile)
+            if lens_profile is not None
+            else self._lens_profile
+        )
         with self._lock:
             self._desired_camera_index = idx
             self._desired_rotation_deg = rot
             self._desired_mirror = bool(mirror)
-            self._commands.append(("configure_mode", mode))
+            self._commands.append(("configure_mode", mode, resolved_lens))
 
-    @Slot(float, str, object)
     def begin_precheck(
         self,
         height_cm: float,
         sensor_mode: str,
         target_steps: int | None = None,
+        step_sensitivity: str | None = None,
+        lens_profile: str | None = None,
     ) -> None:
         """Thread-safely configure participant session parameters and enter PRECHECK."""
         resolved_height = float(height_cm)
@@ -135,9 +145,35 @@ class VisionWorker(QThread):
         ):
             raise ValueError("Target langkah harus minimal 1 langkah.")
         resolved_target = None if target_steps is None else int(target_steps)
+        resolved_sens = (
+            _validate_step_sensitivity(step_sensitivity)
+            if step_sensitivity is not None
+            else self._step_sensitivity
+        )
+        resolved_lens = (
+            _validate_lens_profile(lens_profile)
+            if lens_profile is not None
+            else self._lens_profile
+        )
 
         with self._lock:
-            self._commands.append(("begin_precheck", resolved_height, mode, resolved_target))
+            self._commands.append(
+                ("begin_precheck", resolved_height, mode, resolved_target, resolved_sens, resolved_lens)
+            )
+
+    @Slot(str)
+    def set_step_sensitivity(self, sensitivity: str) -> None:
+        """Thread-safely update step detection sensitivity profile for future sessions."""
+        resolved = _validate_step_sensitivity(sensitivity)
+        with self._lock:
+            self._commands.append(("set_step_sensitivity", resolved))
+
+    @Slot(str)
+    def set_lens_profile(self, lens_profile: str) -> None:
+        """Thread-safely update camera lens FOV profile."""
+        resolved = _validate_lens_profile(lens_profile)
+        with self._lock:
+            self._commands.append(("set_lens_profile", resolved))
 
     @Slot()
     def start_calibration(self) -> None:
@@ -188,15 +224,16 @@ class VisionWorker(QThread):
             self._commands.append(("auto_start_paused", bool(paused)))
 
     @Slot()
-    def stop_worker(self, timeout_ms: int = 3000) -> None:
+    def stop_worker(self, timeout_ms: int = 3000) -> bool:
         """Signal the capture loop to exit cleanly and wait for thread shutdown."""
         self._stop_event.set()
         self.requestInterruption()
         finished = True
         if self.isRunning():
-            finished = self.wait(int(timeout_ms))
+            finished = bool(self.wait(int(timeout_ms)))
         if finished:
             self._stop_event.clear()
+        return finished
 
     def run(self) -> None:
         """Execute camera capture, transformation, pose/ArUco inference, and tracking."""
@@ -303,30 +340,98 @@ class VisionWorker(QThread):
         kind = cmd[0]
         if kind == "configure_mode":
             mode = cmd[1]
-            if self._engine.state in ("CALIBRATING", "RUNNING"):
+            lens_profile = cmd[2] if len(cmd) > 2 else self._lens_profile
+            if self._engine.state in ("CALIBRATING", "READY_COUNTDOWN", "RUNNING"):
                 return
             self._auto_start.reset_countdown()
             self._active_sensor_mode = mode
+            self._lens_profile = lens_profile
+            self._aruco_provider.set_lens_profile(lens_profile)
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
             if (
                 self._engine.state == "PRECHECK"
                 and self._last_precheck_args is not None
-                and self._last_precheck_args[1] != mode
+                and (
+                    self._last_precheck_args[1] != mode
+                    or self._last_precheck_args[4] != lens_profile
+                )
             ):
-                height_cm, _, target_steps = self._last_precheck_args
-                self._last_precheck_args = (height_cm, mode, target_steps)
-                self._engine.begin_precheck(height_cm, mode, target_steps)
+                height_cm, _, target_steps, sens, _ = self._last_precheck_args
+                self._last_precheck_args = (height_cm, mode, target_steps, sens, lens_profile)
+                self._engine.begin_precheck(
+                    height_cm,
+                    mode,
+                    target_steps,
+                    step_sensitivity=sens,
+                    lens_profile=lens_profile,
+                )
                 self._reset_providers()
             return
 
         if kind == "begin_precheck":
-            _, height_cm, mode, target_steps = cmd
-            self._last_precheck_args = (height_cm, mode, target_steps)
+            _, height_cm, mode, target_steps, step_sensitivity, lens_profile = cmd
+            self._last_precheck_args = (
+                height_cm,
+                mode,
+                target_steps,
+                step_sensitivity,
+                lens_profile,
+            )
             self._active_sensor_mode = mode
-            self._engine.begin_precheck(height_cm, mode, target_steps)
+            self._step_sensitivity = step_sensitivity
+            self._lens_profile = lens_profile
+            self._aruco_provider.set_lens_profile(lens_profile)
+            self._engine.begin_precheck(
+                height_cm,
+                mode,
+                target_steps,
+                step_sensitivity=step_sensitivity,
+                lens_profile=lens_profile,
+            )
             self._auto_start.reset_countdown()
             self._reset_providers()
             self._prechecker = PreTestChecker(require_aruco=(mode == "camera_aruco"))
+            return
+
+        if kind == "set_step_sensitivity":
+            self._step_sensitivity = cmd[1]
+            if self._engine.state == "PRECHECK" and self._last_precheck_args is not None:
+                height_cm, mode, target_steps, _, lens_profile = self._last_precheck_args
+                self._last_precheck_args = (
+                    height_cm,
+                    mode,
+                    target_steps,
+                    self._step_sensitivity,
+                    lens_profile,
+                )
+                self._engine.begin_precheck(
+                    height_cm,
+                    mode,
+                    target_steps,
+                    step_sensitivity=self._step_sensitivity,
+                    lens_profile=lens_profile,
+                )
+            return
+
+        if kind == "set_lens_profile":
+            self._lens_profile = cmd[1]
+            self._aruco_provider.set_lens_profile(self._lens_profile)
+            if self._engine.state == "PRECHECK" and self._last_precheck_args is not None:
+                height_cm, mode, target_steps, sens, _ = self._last_precheck_args
+                self._last_precheck_args = (
+                    height_cm,
+                    mode,
+                    target_steps,
+                    sens,
+                    self._lens_profile,
+                )
+                self._engine.begin_precheck(
+                    height_cm,
+                    mode,
+                    target_steps,
+                    step_sensitivity=sens,
+                    lens_profile=self._lens_profile,
+                )
             return
 
         if kind == "start_calibration":
@@ -395,7 +500,7 @@ class VisionWorker(QThread):
         mirror: bool = False,
     ) -> None:
         state = self._engine.state
-        if state not in ("PRECHECK", "CALIBRATING", "RUNNING"):
+        if state not in ("PRECHECK", "CALIBRATING", "READY_COUNTDOWN", "RUNNING"):
             return
 
         sensor_mode = self._active_sensor_mode
@@ -419,7 +524,7 @@ class VisionWorker(QThread):
 
         if state == "PRECHECK":
             diag = self._aruco_provider.last_diagnostic if aruco_mode else "not_found"
-            aruco_issue = diag if diag in ("mirrored", "wrong_id") else None
+            aruco_issue = diag if diag in ("mirrored", "wrong_id", "rotated") else None
             aruco_detected_id = (
                 self._aruco_provider.last_detected_id
                 if aruco_issue is not None or diag == "detected"
@@ -447,19 +552,31 @@ class VisionWorker(QThread):
                 self.auto_start_triggered.emit()
             return
 
+        unoffset_aruco = self._aruco_provider.last_unoffset_aruco if aruco_mode else None
+        unoffset_pose = self._aruco_provider.last_unoffset_pose if aruco_mode else None
         live, event = self._engine.process_frame(
             pose,
             orientation,
             now_s,
             aruco_fallback_used=aruco_fallback_used,
+            unoffset_aruco=unoffset_aruco,
+            unoffset_pose=unoffset_pose,
         )
         if event == "calibration_done":
             baseline = self._engine.get_calibration_baseline()
             if baseline is not None:
-                provider.set_zero_offset(
-                    baseline.baseline_yaw_deg,
-                    baseline.baseline_tilt_deg,
-                )
+                if aruco_mode:
+                    self._aruco_provider.set_dual_zero_offset(
+                        baseline.baseline_yaw_deg,
+                        baseline.baseline_tilt_deg,
+                        baseline.baseline_pose_yaw_deg,
+                        baseline.baseline_pose_tilt_deg,
+                    )
+                else:
+                    provider.set_zero_offset(
+                        baseline.baseline_yaw_deg,
+                        baseline.baseline_tilt_deg,
+                    )
         elif event == "calibration_failed":
             self._reset_providers()
             self._auto_start.disarm("Kalibrasi gagal")
@@ -482,6 +599,28 @@ def _validate_sensor_mode(sensor_mode: str) -> str:
             f"Mode sensor harus salah satu dari {_SUPPORTED_SENSOR_MODES}, bukan {sensor_mode!r}"
         )
     return mode
+
+
+def _validate_lens_profile(lens_profile: str) -> str:
+    if not isinstance(lens_profile, str):
+        raise ValueError(f"Profil lensa tidak valid: {lens_profile!r}")
+    cleaned = lens_profile.strip().lower()
+    if cleaned not in SUPPORTED_LENS_PROFILES:
+        raise ValueError(
+            f"Profil lensa harus salah satu dari {SUPPORTED_LENS_PROFILES}, bukan {lens_profile!r}"
+        )
+    return cleaned
+
+
+def _validate_step_sensitivity(sensitivity: str) -> str:
+    if not isinstance(sensitivity, str):
+        raise ValueError(f"Sensitivitas langkah tidak valid: {sensitivity!r}")
+    cleaned = sensitivity.strip().lower()
+    if cleaned not in _SUPPORTED_SENSITIVITIES:
+        raise ValueError(
+            f"Sensitivitas langkah harus salah satu dari {_SUPPORTED_SENSITIVITIES}, bukan {sensitivity!r}"
+        )
+    return cleaned
 
 
 def _bgr_to_qimage(frame_bgr: np.ndarray) -> QImage:

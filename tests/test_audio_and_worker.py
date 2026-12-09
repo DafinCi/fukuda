@@ -12,7 +12,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtPdf import QPdfDocument
 
-from app.audio.cue_player import AudioCuePlayer
+from app.audio.cue_player import DEFAULT_CUE_NAMES, AudioCuePlayer
 from app.config import load_config
 from app.core.pose_detector import OfflinePoseDetector
 from app.models.domain import Landmark2D, PoseFrame
@@ -178,9 +178,18 @@ def test_bundled_offline_assets_exist_and_are_valid_wavs(qtbot):
     height_mm = float(np.linalg.norm(c[3] - c[0])) * 297.0 / 1754.0
     assert 139.0 <= width_mm <= 141.0
     assert 139.0 <= height_mm <= 141.0
+    pdf_text = doc.getAllText(0).text()
+    assert "ATAS" in pdf_text
     doc.close()
 
-    for name in ("kalibrasi", "mulai", "setengah", "selesai"):
+    expected_bounds = {
+        "kalibrasi": (1.1, 2.65),
+        "mulai": (1.5, 6.15),
+        "setengah": (1.1, 4.5),
+        "selesai": (1.1, 5.5),
+        "gagal": (1.1, 3.3),
+    }
+    for name, (min_dur, max_dur) in expected_bounds.items():
         wav_path = cfg.audio_dir / f"{name}.wav"
         assert wav_path.exists()
         with wave.open(str(wav_path), "rb") as w:
@@ -190,7 +199,8 @@ def test_bundled_offline_assets_exist_and_are_valid_wavs(qtbot):
             assert rate in (22050, 24000)
             assert w.getsampwidth() == 2
             assert w.getnchannels() == 1
-            assert (frames / float(rate)) > 1.5
+            dur_s = frames / float(rate)
+            assert min_dur <= dur_s <= max_dur, f"{name}.wav duration {dur_s:.2f}s out of [{min_dur}, {max_dur}]"
             pcm = np.frombuffer(w.readframes(frames), dtype="<i2")
             rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
             assert rms > 100.0
@@ -224,6 +234,7 @@ def test_real_offline_pose_detector_smoke_with_bundled_model():
 def test_audio_cue_player_safe_when_missing_or_muted(qtbot, tmp_path: Path):
     cfg = load_config()
     player = AudioCuePlayer(cfg.audio_dir)
+    assert "gagal" in DEFAULT_CUE_NAMES
     assert player.play("nonexistent") is False
     assert player.play("kalibrasi") is True
 
@@ -232,6 +243,7 @@ def test_audio_cue_player_safe_when_missing_or_muted(qtbot, tmp_path: Path):
 
     player.set_muted(False)
     assert player.play("selesai") is True
+    assert player.play("gagal") is True
 
     empty_player = AudioCuePlayer(tmp_path / "missing_audio_dir")
     assert empty_player.play("mulai") is False
@@ -279,7 +291,7 @@ def test_vision_worker_handles_mid_test_camera_disconnect_during_running_state(q
         def release(self) -> None:
             self.released = True
 
-    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cfg = replace(load_config(), calibration_duration_s=0.10, start_countdown_duration_s=0.0)
     cam = _DisconnectOnFlagCamera()
     detector = _RecordingPoseDetector(
         pose_fn=lambda f, ts: _standing_pose(
@@ -376,7 +388,7 @@ def test_vision_worker_transforms_frame_before_pose_and_throttles_frame_ready(qt
 
 
 def test_vision_worker_precheck_calibration_zero_offset_completion_and_rerun_reset(qtbot):
-    cfg = replace(load_config(), calibration_duration_s=0.12)
+    cfg = replace(load_config(), calibration_duration_s=0.12, start_countdown_duration_s=0.0)
 
     state = {"phase": "trial1_cal", "step_tick": 0}
 
@@ -480,7 +492,7 @@ def test_vision_worker_precheck_calibration_zero_offset_completion_and_rerun_res
 
 
 def test_vision_worker_manual_stop_cancel_reconfigure_and_aruco_precheck(qtbot):
-    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cfg = replace(load_config(), calibration_duration_s=0.10, start_countdown_duration_s=0.0)
 
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     marker = cv2.aruco.generateImageMarker(aruco_dict, 0, 120)
@@ -541,7 +553,7 @@ def test_vision_worker_manual_stop_cancel_reconfigure_and_aruco_precheck(qtbot):
 
 
 def test_vision_worker_calibration_failure_reverts_to_precheck_and_validates_inputs(qtbot):
-    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cfg = replace(load_config(), calibration_duration_s=0.10, start_countdown_duration_s=0.0)
     cam = _ScriptedCamera(delay_s=0.01)
     detector = _NoopPoseDetector()
     worker = VisionWorker(
@@ -598,7 +610,7 @@ def test_vision_worker_calibration_failure_reverts_to_precheck_and_validates_inp
 
 
 def test_vision_worker_ignores_sensor_mode_change_during_calibrating_and_running(qtbot):
-    cfg = replace(load_config(), calibration_duration_s=0.12)
+    cfg = replace(load_config(), calibration_duration_s=0.12, start_countdown_duration_s=0.0)
     blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
     cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
 
@@ -842,7 +854,7 @@ def test_vision_worker_set_auto_start_paused_preserves_disarm_and_freezes_step_o
 def test_vision_worker_emits_mirrored_and_wrong_id_precheck_and_skips_mirror_diag_when_running(
     qtbot, monkeypatch
 ):
-    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cfg = replace(load_config(), calibration_duration_s=0.10, start_countdown_duration_s=0.0)
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 
     def _frame_with_marker(marker_id: int, flipped: bool = False) -> np.ndarray:
@@ -942,7 +954,7 @@ def test_vision_worker_emits_mirrored_and_wrong_id_precheck_and_skips_mirror_dia
 
 
 def test_vision_worker_drops_superseded_precheck_frames_after_configure(qtbot):
-    cfg = replace(load_config(), calibration_duration_s=0.10)
+    cfg = replace(load_config(), calibration_duration_s=0.10, start_countdown_duration_s=0.0)
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     mirrored_marker = cv2.flip(cv2.aruco.generateImageMarker(aruco_dict, 0, 120), 1)
     cam_frame = np.full((240, 320, 3), 240, dtype=np.uint8)
@@ -984,6 +996,79 @@ def test_vision_worker_drops_superseded_precheck_frames_after_configure(qtbot):
 
     worker.stop_worker()
     assert cam.released is True
+    assert detector.closed is True
+
+
+def test_vision_worker_ready_countdown_dual_aruco_offsets_rotated_diag_and_stop_bool(qtbot):
+    cfg = replace(load_config(), calibration_duration_s=0.12, start_countdown_duration_s=0.18)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+
+    def _marker_frame(rotated_90: bool = False) -> np.ndarray:
+        marker = cv2.aruco.generateImageMarker(aruco_dict, 0, 120)
+        if rotated_90:
+            marker = cv2.rotate(marker, cv2.ROTATE_90_CLOCKWISE)
+        frame = np.full((240, 320, 3), 240, dtype=np.uint8)
+        frame[60:180, 100:220] = cv2.cvtColor(marker, cv2.COLOR_GRAY2BGR)
+        return frame
+
+    cam_rot = _ScriptedCamera(frames=[_marker_frame(rotated_90=True)], loop_last=True, delay_s=0.01)
+    cam_ok = _ScriptedCamera(frames=[_marker_frame(rotated_90=False)], loop_last=True, delay_s=0.01)
+    cam_occ = _ScriptedCamera(frames=[np.full((240, 320, 3), 240, dtype=np.uint8)], loop_last=True, delay_s=0.01)
+    cameras = {0: cam_rot, 1: cam_ok, 2: cam_occ}
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0,
+            yaw_rad=np.deg2rad(-15.0),
+            frame_width=f.shape[1],
+            frame_height=f.shape[0],
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cameras[idx],
+        pose_detector_factory=lambda path: detector,
+    )
+    prechecks = []
+    metrics = []
+    events = []
+    worker.precheck_updated.connect(prechecks.append)
+    worker.live_metrics_updated.connect(metrics.append)
+    worker.session_event.connect(events.append)
+
+    worker.configure(camera_index=0, rotation_deg=0, mirror=False, sensor_mode="camera_aruco", lens_profile="webcam")
+    worker.begin_precheck(170.0, "camera_aruco", target_steps=50, step_sensitivity="standard", lens_profile="webcam")
+    worker.start()
+
+    # Rotated 90 deg marker on cam 0 reports aruco_issue == "rotated"
+    qtbot.waitUntil(lambda: any(p.aruco_issue == "rotated" for p in prechecks), timeout=4000)
+
+    # Switch to upright marker on cam 1 -> READY -> calibrate -> READY_COUNTDOWN -> running_started -> RUNNING
+    worker.configure(camera_index=1, rotation_deg=0, mirror=False, sensor_mode="camera_aruco", lens_profile="webcam")
+    qtbot.waitUntil(lambda: len(prechecks) > 0 and prechecks[-1].ready is True, timeout=4000)
+
+    worker.start_calibration()
+    qtbot.waitUntil(lambda: "calibration_done" in events, timeout=4000)
+    assert any(m.state == "READY_COUNTDOWN" and m.step_count == 0 for m in metrics)
+
+    qtbot.waitUntil(lambda: "running_started" in events, timeout=4000)
+    qtbot.waitUntil(lambda: any(m.state == "RUNNING" for m in metrics), timeout=4000)
+    running_m = [m for m in metrics if m.state == "RUNNING"]
+    assert abs(running_m[-1].yaw_deg) < 2.5
+
+    # Occlude ArUco marker mid-RUNNING (cam 2): dual Pose offset (-15 deg) stays calibrated at ~0 deg!
+    occ_mark = len(metrics)
+    worker.configure(camera_index=2, rotation_deg=0, mirror=False, sensor_mode="camera_aruco", lens_profile="webcam")
+    qtbot.waitUntil(
+        lambda: any(m.state == "RUNNING" and m.fallback_active for m in metrics[occ_mark:]),
+        timeout=4000,
+    )
+    occ_m = [m for m in metrics[occ_mark:] if m.state == "RUNNING" and m.fallback_active]
+    assert abs(occ_m[-1].yaw_deg) < 2.5
+
+    assert worker.stop_worker() is True
+    assert cam_rot.released is True
+    assert cam_ok.released is True
+    assert cam_occ.released is True
     assert detector.closed is True
 
 

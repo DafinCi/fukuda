@@ -190,7 +190,9 @@ function Build-FullBundle {
         (Join-Path $AppDir "assets\audio\kalibrasi.wav"),
         (Join-Path $AppDir "assets\audio\mulai.wav"),
         (Join-Path $AppDir "assets\audio\setengah.wav"),
-        (Join-Path $AppDir "assets\audio\selesai.wav")
+        (Join-Path $AppDir "assets\audio\selesai.wav"),
+        (Join-Path $AppDir "assets\audio\gagal.wav"),
+        (Join-Path $AppDir "assets\audio\siap_beep.wav")
     )
     foreach ($assetPath in $requiredAssets) {
         if (-not (Test-Path -LiteralPath $assetPath)) {

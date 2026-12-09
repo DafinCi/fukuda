@@ -34,13 +34,14 @@ _MIN_MODEL_SIZE_BYTES = 1_000_000
 _SAMPLE_RATE_HZ = 22050
 _NO_INDONESIAN_VOICE_EXIT = 3
 _EDGE_TTS_VOICE_ID = "id-ID-GadisNeural"
-_MIN_SPEECH_DURATION_S = 1.5
+_MIN_SPEECH_DURATION_S = 1.1
 
 CUE_PHRASES_ID: dict[str, str] = {
-    "kalibrasi": "Berdiri tegak, luruskan tangan ke depan, tahan tiga detik.",
+    "kalibrasi": "Kalibrasi tiga detik, tetap diam.",
     "mulai": "Tutup mata. Tiga, dua, satu, mulai!",
     "setengah": "Setengah target langkah tercapai.",
     "selesai": "Selesai! Berhenti dan buka mata.",
+    "gagal": "Tes terhenti, silakan buka mata.",
 }
 
 # Melodic chime definitions as tuples of (frequency_hz, duration_s, pause_after_s)
@@ -65,6 +66,10 @@ _CHIME_PATTERNS: dict[str, tuple[tuple[float, float, float], ...]] = {
         (659.25, 0.12, 0.03),
         (783.99, 0.14, 0.03),
         (1046.50, 0.36, 0.0),
+    ),
+    "gagal": (
+        (659.25, 0.16, 0.06),
+        (440.00, 0.30, 0.0),
     ),
 }
 
@@ -116,6 +121,55 @@ def _generate_chime_cues(audio_dir: Path) -> None:
             if pause_s > 0.0:
                 samples.extend([0.0] * int(round(pause_s * _SAMPLE_RATE_HZ)))
         _write_pcm_wav(audio_dir / f"{name}.wav", samples)
+
+
+def _trim_wav_silence(
+    path: Path,
+    *,
+    threshold: int = 260,
+    lead_pad_s: float = 0.04,
+    tail_pad_s: float = 0.10,
+) -> None:
+    """Strip excess leading/trailing silence from a 16-bit mono PCM WAV with 15 ms fade."""
+    if not path.exists() or not path.is_file():
+        return
+    with wave.open(str(path), "rb") as wf:
+        if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+            return
+        rate = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+
+    samples = array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return
+
+    active = [i for i, val in enumerate(samples) if abs(val) > threshold]
+    if not active:
+        return
+
+    start = max(0, active[0] - int(round(lead_pad_s * rate)))
+    end = min(len(samples), active[-1] + 1 + int(round(tail_pad_s * rate)))
+    trimmed = list(samples[start:end])
+    fade_n = min(len(trimmed) // 4, max(1, int(round(0.015 * rate))))
+    for i in range(fade_n):
+        w_in = 0.5 * (1.0 - math.cos(math.pi * i / fade_n))
+        trimmed[i] = int(round(trimmed[i] * w_in))
+        j = len(trimmed) - 1 - i
+        trimmed[j] = int(round(trimmed[j] * w_in))
+
+    pcm = bytearray()
+    for val in trimmed:
+        pcm.extend(struct.pack("<h", max(-32768, min(32767, val))))
+    tmp = path.with_suffix(".wav.trim")
+    with wave.open(str(tmp), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(bytes(pcm))
+    tmp.replace(path)
 
 
 def _wav_stats(path: Path) -> tuple[int, float, int, float] | None:
@@ -361,20 +415,20 @@ def _try_edge_tts_indonesian(audio_dir: Path) -> bool:
         for name, phrase in CUE_PHRASES_ID.items():
             mp3_path = tmp_dir / f"{name}.mp3"
             wav_tmp = tmp_dir / f"{name}.wav"
+            cmd = [
+                uvx_exe,
+                "--from",
+                "edge-tts",
+                "edge-tts",
+                "--voice",
+                _EDGE_TTS_VOICE_ID,
+            ]
+            if name == "kalibrasi":
+                cmd.append("--rate=+22%")
+            cmd.extend(["--text", phrase, "--write-media", str(mp3_path)])
             try:
                 proc = subprocess.run(
-                    [
-                        uvx_exe,
-                        "--from",
-                        "edge-tts",
-                        "edge-tts",
-                        "--voice",
-                        _EDGE_TTS_VOICE_ID,
-                        "--text",
-                        phrase,
-                        "--write-media",
-                        str(mp3_path),
-                    ],
+                    cmd,
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -389,6 +443,7 @@ def _try_edge_tts_indonesian(audio_dir: Path) -> bool:
             return False
 
         for name in CUE_PHRASES_ID:
+            _trim_wav_silence(tmp_dir / f"{name}.wav")
             if not _is_valid_speech_wav(tmp_dir / f"{name}.wav"):
                 return False
 
@@ -403,13 +458,17 @@ def _try_edge_tts_indonesian(audio_dir: Path) -> bool:
 
 
 def generate_audio_cues(audio_dir: Path, *, force: bool = False) -> str:
-    """Generate all 4 offline cue WAVs, preferring spoken Indonesian TTS over chime fallback."""
+    """Generate all offline cue WAVs, preferring spoken Indonesian TTS over chime fallback."""
     audio_dir.mkdir(parents=True, exist_ok=True)
     if not force and all(_is_valid_speech_wav(audio_dir / f"{name}.wav") for name in CUE_PHRASES_ID):
         return "existing"
     if _try_windows_winrt_indonesian(audio_dir):
+        for name in CUE_PHRASES_ID:
+            _trim_wav_silence(audio_dir / f"{name}.wav")
         return "winrt_id"
     if _try_windows_sapi_indonesian(audio_dir):
+        for name in CUE_PHRASES_ID:
+            _trim_wav_silence(audio_dir / f"{name}.wav")
         return "sapi_id"
     if _try_edge_tts_indonesian(audio_dir):
         return "edge_tts_id"
@@ -461,31 +520,42 @@ def generate_aruco_pdf(output_pdf: Path) -> Path:
 
     # Header
     pdf.set_font("Helvetica", style="B", size=15)
-    pdf.set_xy(15.0, 14.0)
-    pdf.cell(180.0, 8.0, "KARTU MARKER ArUco - FUKUDA STEPPING TEST", align="C")
+    pdf.set_xy(15.0, 11.0)
+    pdf.cell(180.0, 7.5, "KARTU MARKER ArUco - FUKUDA STEPPING TEST", align="C")
 
     pdf.set_font("Helvetica", size=10)
-    pdf.set_xy(15.0, 22.0)
+    pdf.set_xy(15.0, 18.5)
     pdf.cell(
         180.0,
-        6.0,
+        5.5,
         "DICT_4X4_50 | ID: 0 | Ukuran Kotak Hitam: 140 mm x 140 mm (14,0 x 14,0 cm)",
         align="C",
     )
 
-    # Outer quiet-zone guide (10 mm white border around the 140 mm x 140 mm marker)
+    # Outer quiet-zone guide (10 mm white border + 7 mm top header inside cut guide)
     marker_size_mm = 140.0
     marker_x = (210.0 - marker_size_mm) / 2.0  # 35.0 mm
-    marker_y = 38.0
+    marker_y = 43.0
     quiet_margin_mm = 10.0
+    top_header_mm = 7.0
 
     pdf.set_draw_color(170, 170, 170)
     pdf.set_line_width(0.3)
     pdf.rect(
         marker_x - quiet_margin_mm,
-        marker_y - quiet_margin_mm,
+        marker_y - quiet_margin_mm - top_header_mm,
         marker_size_mm + 2.0 * quiet_margin_mm,
+        marker_size_mm + 2.0 * quiet_margin_mm + top_header_mm,
+    )
+
+    pdf.set_text_color(15, 23, 42)
+    pdf.set_font("Helvetica", style="B", size=10)
+    pdf.set_xy(marker_x - quiet_margin_mm, marker_y - quiet_margin_mm - top_header_mm + 1.0)
+    pdf.cell(
         marker_size_mm + 2.0 * quiet_margin_mm,
+        5.5,
+        "^ ATAS - TEMPEL TEGAK DI PINGGANG / PERUT ATAS ^",
+        align="C",
     )
 
     # Exact 140 mm x 140 mm black marker centered horizontally on A4
@@ -503,13 +573,13 @@ def generate_aruco_pdf(output_pdf: Path) -> Path:
     pdf.cell(
         180.0,
         5.0,
-        "Garis abu-abu = batas potong (sisakan bingkai putih minimal 1 cm di sekeliling kotak hitam).",
+        "Garis abu-abu = batas potong (sisakan bingkai putih minimal 1 cm & label ATAS di bagian atas).",
         align="C",
     )
 
     # 5 cm (50.0 mm) verification ruler
     ruler_x = (210.0 - 50.0) / 2.0  # 80.0 mm
-    ruler_y = 205.0
+    ruler_y = 207.0
     pdf.set_draw_color(0, 0, 0)
     pdf.set_text_color(0, 0, 0)
     pdf.set_line_width(0.45)
@@ -538,18 +608,19 @@ def generate_aruco_pdf(output_pdf: Path) -> Path:
 
     # Wearing and printing instructions in Indonesian
     pdf.set_font("Helvetica", style="B", size=10)
-    pdf.set_xy(20.0, 227.0)
+    pdf.set_xy(20.0, 229.0)
     pdf.cell(170.0, 6.0, "Panduan Pencetakan & Pemakaian:")
 
-    pdf.set_font("Helvetica", size=9.5)
+    pdf.set_font("Helvetica", size=9.2)
     instructions = [
         "1. Cetak di kertas A4 (HVS/karton tipis) dengan skala 100% / Actual Size (jangan Fit to Page).",
         "2. Cek penggaris verifikasi di atas dengan penggaris fisik sebelum dipakai (wajib 5,0 cm).",
-        "3. Tempelkan rata dan tegak di dada atau pinggang depan peserta menghadap langsung ke kamera.",
-        "4. Pastikan dua lengan yang diluruskan ke depan tidak menutup seluruh kotak marker saat tes.",
+        "3. Tempelkan rata dan tegak di pinggang / perut atas (di bawah garis lengan lurus),",
+        "   menghadap kamera dengan tinggi kamera sekitar 90 - 105 cm dari lantai.",
+        "4. Pastikan dua lengan yang diluruskan ke depan tidak menutup kotak marker saat tes.",
         "   (Bila marker tertutup sesaat, sistem otomatis memakai fallback Pose & mencatat di laporan.)",
     ]
-    y_cursor = 234.0
+    y_cursor = 236.0
     for line in instructions:
         pdf.set_xy(20.0, y_cursor)
         pdf.cell(170.0, 5.2, line)
