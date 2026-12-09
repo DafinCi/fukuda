@@ -474,3 +474,121 @@ def test_precheck_detects_backlit_silhouette_and_rotated_aruco_guidance():
     assert st_rot.aruco_issue == "rotated"
     assert any("ATAS" in m and "miring" in m.lower() for m in st_rot.messages)
 
+
+def test_camera_stream_falls_back_from_corrupt_green_mjpg_to_native_dshow_and_msmf(
+    monkeypatch,
+):
+    from app.core.camera import _is_corrupt_green_frame
+
+    yuv_zero_green = np.zeros((480, 640, 3), dtype=np.uint8)
+    yuv_zero_green[:, :] = (0, 135, 0)  # BGR of Y=0, U=0, V=0
+    assert _is_corrupt_green_frame(yuv_zero_green) is True
+
+    # Real frame with person wearing green shirt against normal room -> NOT corrupt green
+    real_frame = np.full((480, 640, 3), (180, 175, 170), dtype=np.uint8)
+    real_frame[120:320, 220:420] = (20, 190, 30)
+    assert _is_corrupt_green_frame(real_frame) is False
+
+    # Case 1: DSHOW + MJPG yields solid green; native DSHOW (no MJPG/720p) yields real frame
+    opened_caps: list[object] = []
+
+    class _DroidCamMjpgBrokenCapture:
+        def __init__(self, index: int, api: int | None = None) -> None:
+            self.index = index
+            self.api = api
+            self.released = False
+            self.mjpg_or_hd_set = False
+            opened_caps.append(self)
+
+        def isOpened(self) -> bool:
+            return not self.released
+
+        def set(self, prop_id: int, value: float) -> bool:
+            if prop_id in (
+                cv2.CAP_PROP_FOURCC,
+                cv2.CAP_PROP_FRAME_WIDTH,
+                cv2.CAP_PROP_FRAME_HEIGHT,
+            ):
+                self.mjpg_or_hd_set = True
+            return True
+
+        def read(self):
+            if self.released:
+                return False, None
+            if self.api == cv2.CAP_DSHOW and self.mjpg_or_hd_set:
+                return True, yuv_zero_green.copy()
+            return True, real_frame.copy()
+
+        def release(self) -> None:
+            self.released = True
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _DroidCamMjpgBrokenCapture(index, api),
+    )
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+
+    stream1 = CameraStream(index=1)
+    assert stream1.open() is True
+    assert len(opened_caps) == 2  # Tier 1 (DSHOW+MJPG) released -> Tier 2 (DSHOW native) kept
+    assert opened_caps[0].released is True
+    assert opened_caps[1].released is False
+    assert opened_caps[1].api == cv2.CAP_DSHOW
+    assert opened_caps[1].mjpg_or_hd_set is False
+    ok, frame = stream1.read()
+    assert ok is True and frame is not None
+    assert _is_corrupt_green_frame(frame) is False
+    stream1.release()
+    assert opened_caps[1].released is True
+
+    # Case 2: All DSHOW handles yield solid green; default (MSMF) yields real frame
+    opened_caps.clear()
+
+    class _DroidCamDshowGreenCapture(_DroidCamMjpgBrokenCapture):
+        def read(self):
+            if self.released:
+                return False, None
+            if self.api == cv2.CAP_DSHOW:
+                return True, yuv_zero_green.copy()
+            return True, real_frame.copy()
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _DroidCamDshowGreenCapture(index, api),
+    )
+
+    stream2 = CameraStream(index=1)
+    assert stream2.open() is True
+    assert len(opened_caps) == 3  # Tier 1 + Tier 2 released -> Tier 3 (default/MSMF) kept
+    assert opened_caps[0].released is True
+    assert opened_caps[1].released is True
+    assert opened_caps[2].released is False
+    assert opened_caps[2].api is None
+    ok2, frame2 = stream2.read()
+    assert ok2 is True and frame2 is not None
+    assert _is_corrupt_green_frame(frame2) is False
+    stream2.release()
+    assert opened_caps[2].released is True
+
+    # Case 3: All backends temporarily yield green (e.g. phone paused) -> stays open on native backend
+    opened_caps.clear()
+
+    class _AllGreenCapture(_DroidCamMjpgBrokenCapture):
+        def read(self):
+            if self.released:
+                return False, None
+            return True, yuv_zero_green.copy()
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _AllGreenCapture(index, api),
+    )
+
+    stream3 = CameraStream(index=1)
+    assert stream3.open() is True
+    assert opened_caps[0].released is True
+    assert opened_caps[1].released is True
+    assert opened_caps[2].released is False
+    stream3.release()
+    assert opened_caps[2].released is True
+
