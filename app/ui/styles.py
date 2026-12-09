@@ -2,6 +2,7 @@
 
 from PySide6.QtWidgets import QWidget
 
+from app.models.domain import format_completion_status_label, format_sensor_mode_label
 from app.ui.icons_rc import qInitResources
 
 qInitResources()
@@ -386,18 +387,9 @@ def clinical_flag_variant(clinical_flag: str) -> str:
 
 def format_sensor_mode_id(sensor_mode: str) -> str:
     """Translate internal sensor_mode identifiers into clear Indonesian labels."""
-    mapping = {
-        "camera_pose": "Kamera Pose",
-        "camera_aruco": "Kamera + ArUco",
-        "imu_6dof": "IMU 6-DOF",
-    }
-    return mapping.get(sensor_mode, sensor_mode)
+    return format_sensor_mode_label(sensor_mode)
 
 
 def format_completion_status_id(completion_status: str) -> str:
     """Translate internal completion_status identifiers into Indonesian labels."""
-    mapping = {
-        "completed": "Selesai Penuh",
-        "manual_stop": "Dihentikan Manual",
-    }
-    return mapping.get(completion_status, completion_status)
+    return format_completion_status_label(completion_status)

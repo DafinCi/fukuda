@@ -14,6 +14,8 @@ from app.models.domain import (
     TestSummary,
     TimeseriesPoint,
     UserSettings,
+    format_completion_status_label,
+    format_sensor_mode_label,
 )
 
 __all__ = [
@@ -30,4 +32,6 @@ __all__ = [
     "TestSummary",
     "TimeseriesPoint",
     "UserSettings",
+    "format_completion_status_label",
+    "format_sensor_mode_label",
 ]

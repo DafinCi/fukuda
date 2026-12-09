@@ -158,3 +158,99 @@ def test_uninitialized_database_raises_and_like_wildcards_are_escaped(tmp_path: 
     assert matches[0].participant_age is None
     assert matches[0].participant_gender is None
     db.close()
+
+
+def test_updating_participant_height_and_age_preserves_historical_session_snapshot_and_migrates_legacy_db(
+    tmp_path: Path,
+):
+    db_path = tmp_path / "fukuda_snap.db"
+    db = Database(db_path)
+    db.initialize()
+    p_repo, s_repo = ParticipantRepository(db), SessionRepository(db)
+
+    p_repo.upsert(Participant(nim="220101", full_name="Ani Lama", age=20, gender="P", height_cm=160.0))
+    sid1 = s_repo.save_session("220101", _sample_summary(), tested_at="2026-12-01T09:00:00")
+
+    # Participant grows/updates profile later -> historical session #1 MUST retain (20, 160.0, "Ani Lama")
+    p_repo.upsert(Participant(nim="220101", full_name="Ani Baru", age=21, gender="P", height_cm=165.0))
+    sid2 = s_repo.save_session("220101", _sample_summary(), tested_at="2026-12-09T09:00:00")
+
+    rec1 = s_repo.get_session(sid1)
+    rec2 = s_repo.get_session(sid2)
+    assert rec1 is not None and rec2 is not None
+    assert (rec1.participant_name, rec1.participant_age, rec1.participant_height_cm) == ("Ani Lama", 20, 160.0)
+    assert (rec2.participant_name, rec2.participant_age, rec2.participant_height_cm) == ("Ani Baru", 21, 165.0)
+
+    listed = s_repo.list_sessions(query="Ani Lama")
+    assert [r.id for r in listed] == [sid1]
+    db.close()
+
+    # Legacy DB without the 4 *_snapshot columns migrates and backfills cleanly on initialize()
+    legacy_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy_path)
+    conn.executescript(
+        """
+        CREATE TABLE participants (
+            nim TEXT PRIMARY KEY,
+            full_name TEXT NOT NULL,
+            age INTEGER,
+            gender TEXT,
+            height_cm REAL NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE test_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            participant_nim TEXT NOT NULL REFERENCES participants(nim) ON DELETE CASCADE,
+            tested_at TEXT NOT NULL,
+            sensor_mode TEXT NOT NULL,
+            completion_status TEXT NOT NULL,
+            target_steps INTEGER NOT NULL DEFAULT 50,
+            step_count INTEGER NOT NULL,
+            duration_s REAL NOT NULL,
+            cadence_spm REAL NOT NULL,
+            final_yaw_deg REAL NOT NULL,
+            max_abs_yaw_deg REAL NOT NULL,
+            rotation_direction TEXT NOT NULL,
+            clinical_flag TEXT NOT NULL,
+            mean_tilt_deg REAL NOT NULL,
+            mean_abs_tilt_deg REAL NOT NULL,
+            max_abs_tilt_deg REAL NOT NULL,
+            sway_range_cm REAL NOT NULL,
+            sway_rms_cm REAL NOT NULL,
+            est_lateral_shift_cm REAL,
+            est_forward_shift_cm REAL,
+            quality_notes TEXT,
+            examiner_notes TEXT,
+            timeseries_json TEXT NOT NULL
+        );
+        INSERT INTO participants VALUES ('OLD1', 'Legacy User', 25, 'L', 170.0, '2026-01-01T00:00:00', '2026-01-01T00:00:00');
+        INSERT INTO test_sessions VALUES (
+            1, 'OLD1', '2026-01-02T00:00:00', 'camera_pose', 'completed', 50, 50, 35.0, 85.7,
+            -8.0, 10.0, 'Kiri', 'Normal', 0.0, 1.0, 2.0, 3.0, 1.0, -1.0, 5.0, '', '', '[]'
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = Database(legacy_path)
+    migrated.initialize()
+    cols = {
+        row["name"]
+        for row in migrated.connection.execute("PRAGMA table_info(test_sessions)").fetchall()
+    }
+    assert {
+        "participant_name_snapshot",
+        "participant_age_snapshot",
+        "participant_gender_snapshot",
+        "participant_height_cm_snapshot",
+    }.issubset(cols)
+    old_rec = SessionRepository(migrated).get_session(1)
+    assert old_rec is not None
+    assert (old_rec.participant_name, old_rec.participant_age, old_rec.participant_height_cm) == (
+        "Legacy User",
+        25,
+        170.0,
+    )
+    migrated.close()

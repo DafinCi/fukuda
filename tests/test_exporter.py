@@ -1,7 +1,9 @@
 """Tests for SPSS-ready CSV and Excel session exporters."""
 
+from dataclasses import replace
 import csv
 from pathlib import Path
+import re
 
 import openpyxl
 
@@ -172,9 +174,11 @@ def test_export_xlsx_styles_freezes_fits_widths_and_explains_thresholds(
 
         headers = [cell.value for cell in ws[1]]
         row2 = {headers[idx]: ws.cell(row=2, column=idx + 1).value for idx in range(len(headers))}
-        assert row2["Nama Peserta"] == "'=Evil"
-        assert row2["Catatan Kualitas"] == "'\tcheck"
-        assert row2["Catatan Pemeriksa"] == "'+note"
+        assert row2["Nama Peserta"] == "=Evil"
+        assert row2["Catatan Kualitas"] == "\tcheck"
+        assert row2["Catatan Pemeriksa"] == "+note"
+        assert ws.cell(row=2, column=headers.index("Nama Peserta") + 1).data_type == "s"
+        assert ws.cell(row=2, column=headers.index("Nama Peserta") + 1).quotePrefix is True
         assert row2["Yaw Akhir (deg)"] == -12.5
         assert isinstance(row2["Yaw Akhir (deg)"], float)
         assert row2["Estimasi Geser Samping (cm)"] == -3.1
@@ -192,5 +196,69 @@ def test_export_xlsx_styles_freezes_fits_widths_and_explains_thresholds(
         assert "Netral" in info_text
         assert ">= 30°" in info_text
         assert "Deviasi Signifikan" in info_text
+    finally:
+        wb.close()
+
+
+def test_exporter_sanitizes_nim_formula_avoids_xlsx_apostrophe_pollution_and_builds_spss_sheet(
+    tmp_path: Path,
+) -> None:
+    base = _record(name="+Budi", notes="- Pasien pusing", quality_notes="=ALERT()")
+    rec = replace(
+        base,
+        participant_nim="=1+1",
+        summary=replace(base.summary, sensor_mode="camera_aruco", completion_status="manual_stop"),
+    )
+
+    csv_path = export_sessions_csv([rec], tmp_path / "safe.csv")
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[0]["NIM"] == "'=1+1"
+    assert rows[0]["Mode Sensor"] == "Kamera + ArUco"
+    assert rows[0]["Status Penyelesaian"] == "Dihentikan Manual"
+
+    xlsx_path = export_sessions_xlsx([rec], tmp_path / "spss.xlsx")
+    wb = openpyxl.load_workbook(xlsx_path)
+    try:
+        assert wb.sheetnames == ["Data FST", "Data SPSS", "Keterangan"]
+
+        ws_fst = wb["Data FST"]
+        fst_headers = [c.value for c in ws_fst[1]]
+        nim_cell = ws_fst.cell(row=2, column=fst_headers.index("NIM") + 1)
+        note_cell = ws_fst.cell(row=2, column=fst_headers.index("Catatan Pemeriksa") + 1)
+        assert nim_cell.value == "=1+1"
+        assert nim_cell.data_type == "s"
+        assert nim_cell.quotePrefix is True
+        assert note_cell.value == "- Pasien pusing"
+        assert note_cell.data_type == "s"
+        assert note_cell.quotePrefix is True
+        assert ws_fst.cell(row=2, column=fst_headers.index("Mode Sensor") + 1).value == "Kamera + ArUco"
+        assert (
+            ws_fst.cell(row=2, column=fst_headers.index("Status Penyelesaian") + 1).value
+            == "Dihentikan Manual"
+        )
+
+        ws_spss = wb["Data SPSS"]
+        spss_headers = [c.value for c in ws_spss[1]]
+        assert all(isinstance(h, str) and re.match(r"^[a-z][a-z0-9_]*$", h) for h in spss_headers)
+        for col_name in ("sensor_mode_code", "completion_code", "direction_code", "clinical_flag_code"):
+            assert col_name in spss_headers
+        spss_row = {spss_headers[i]: ws_spss.cell(row=2, column=i + 1) for i in range(len(spss_headers))}
+        assert spss_row["nim"].data_type == "s"
+        assert spss_row["nim"].quotePrefix is True
+        assert spss_row["examiner_notes"].value == "- Pasien pusing"
+        assert spss_row["sensor_mode_code"].value == 2
+        assert spss_row["completion_code"].value == 2
+        assert spss_row["direction_code"].value == 2
+        assert spss_row["clinical_flag_code"].value == 2
+
+        info_text = " ".join(
+            str(cell.value or "")
+            for row in wb["Keterangan"].iter_rows()
+            for cell in row
+        )
+        assert "Data SPSS" in info_text
+        assert "sensor_mode_code" in info_text
+        assert "Detrended" in info_text or "detrended" in info_text.lower()
     finally:
         wb.close()

@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS test_sessions (
     est_forward_shift_cm REAL,
     quality_notes TEXT,
     examiner_notes TEXT,
-    timeseries_json TEXT NOT NULL
+    timeseries_json TEXT NOT NULL,
+    participant_name_snapshot TEXT,
+    participant_age_snapshot INTEGER,
+    participant_gender_snapshot TEXT,
+    participant_height_cm_snapshot REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_test_sessions_participant_nim
@@ -60,10 +64,16 @@ _SESSION_SELECT_SQL = """
 SELECT
     s.id,
     s.participant_nim,
-    p.full_name AS participant_name,
-    p.age AS participant_age,
-    p.gender AS participant_gender,
-    p.height_cm AS participant_height_cm,
+    COALESCE(s.participant_name_snapshot, p.full_name) AS participant_name,
+    CASE
+        WHEN s.participant_name_snapshot IS NOT NULL THEN s.participant_age_snapshot
+        ELSE p.age
+    END AS participant_age,
+    CASE
+        WHEN s.participant_name_snapshot IS NOT NULL THEN s.participant_gender_snapshot
+        ELSE p.gender
+    END AS participant_gender,
+    COALESCE(s.participant_height_cm_snapshot, p.height_cm) AS participant_height_cm,
     s.tested_at,
     s.sensor_mode,
     s.completion_status,
@@ -93,10 +103,16 @@ _SESSION_SUMMARY_SELECT_SQL = """
 SELECT
     s.id,
     s.participant_nim,
-    p.full_name AS participant_name,
-    p.age AS participant_age,
-    p.gender AS participant_gender,
-    p.height_cm AS participant_height_cm,
+    COALESCE(s.participant_name_snapshot, p.full_name) AS participant_name,
+    CASE
+        WHEN s.participant_name_snapshot IS NOT NULL THEN s.participant_age_snapshot
+        ELSE p.age
+    END AS participant_age,
+    CASE
+        WHEN s.participant_name_snapshot IS NOT NULL THEN s.participant_gender_snapshot
+        ELSE p.gender
+    END AS participant_gender,
+    COALESCE(s.participant_height_cm_snapshot, p.height_cm) AS participant_height_cm,
     s.tested_at,
     s.sensor_mode,
     s.completion_status,
@@ -121,6 +137,13 @@ SELECT
 FROM test_sessions s
 JOIN participants p ON p.nim = s.participant_nim
 """
+
+_SNAPSHOT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("participant_name_snapshot", "TEXT"),
+    ("participant_age_snapshot", "INTEGER"),
+    ("participant_gender_snapshot", "TEXT"),
+    ("participant_height_cm_snapshot", "REAL"),
+)
 
 
 def normalize_nim(nim: str) -> str:
@@ -251,7 +274,39 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON;")
         self._conn.execute("PRAGMA journal_mode = WAL;")
         self._conn.executescript(_SCHEMA_SQL)
+        self._migrate_session_snapshots(self._conn)
         self._conn.commit()
+
+    def _migrate_session_snapshots(self, conn: sqlite3.Connection) -> None:
+        existing_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(test_sessions)").fetchall()
+        }
+        added = False
+        for col_name, col_type in _SNAPSHOT_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE test_sessions ADD COLUMN {col_name} {col_type};")
+                added = True
+        if added or existing_cols:
+            conn.execute(
+                """
+                UPDATE test_sessions
+                SET
+                    participant_name_snapshot = (
+                        SELECT p.full_name FROM participants p WHERE p.nim = test_sessions.participant_nim
+                    ),
+                    participant_age_snapshot = (
+                        SELECT p.age FROM participants p WHERE p.nim = test_sessions.participant_nim
+                    ),
+                    participant_gender_snapshot = (
+                        SELECT p.gender FROM participants p WHERE p.nim = test_sessions.participant_nim
+                    ),
+                    participant_height_cm_snapshot = (
+                        SELECT p.height_cm FROM participants p WHERE p.nim = test_sessions.participant_nim
+                    )
+                WHERE participant_name_snapshot IS NULL;
+                """
+            )
 
     def close(self) -> None:
         """Close the active SQLite connection if open."""
@@ -353,6 +408,15 @@ class SessionRepository:
         timestamp = tested_at or _now_iso()
         timeseries_json = _serialize_timeseries(summary.timeseries)
         conn = self._db.connection
+        p_row = conn.execute(
+            "SELECT full_name, age, gender, height_cm FROM participants WHERE nim = ?",
+            (norm_nim,),
+        ).fetchone()
+        snap_name = p_row["full_name"] if p_row is not None else None
+        snap_age = p_row["age"] if p_row is not None else None
+        snap_gender = p_row["gender"] if p_row is not None else None
+        snap_height = float(p_row["height_cm"]) if p_row is not None else None
+
         cursor = conn.execute(
             """
             INSERT INTO test_sessions (
@@ -377,9 +441,13 @@ class SessionRepository:
                 est_forward_shift_cm,
                 quality_notes,
                 examiner_notes,
-                timeseries_json
+                timeseries_json,
+                participant_name_snapshot,
+                participant_age_snapshot,
+                participant_gender_snapshot,
+                participant_height_cm_snapshot
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 norm_nim,
@@ -404,6 +472,10 @@ class SessionRepository:
                 summary.quality_notes,
                 examiner_notes,
                 timeseries_json,
+                snap_name,
+                snap_age,
+                snap_gender,
+                snap_height,
             ),
         )
         conn.commit()
@@ -433,7 +505,8 @@ class SessionRepository:
         if cleaned_query:
             pattern = f"%{_escape_like(cleaned_query)}%"
             clauses.append(
-                "(LOWER(p.nim) LIKE ? ESCAPE '\\' OR LOWER(p.full_name) LIKE ? ESCAPE '\\')"
+                "(LOWER(s.participant_nim) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(s.participant_name_snapshot, p.full_name)) LIKE ? ESCAPE '\\')"
             )
             params.extend((pattern, pattern))
 

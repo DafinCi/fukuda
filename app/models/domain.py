@@ -7,6 +7,27 @@ CLINICAL_DISCLAIMER_ID: str = (
     "bukan diagnosis medis mandiri."
 )
 
+_SENSOR_MODE_LABELS_ID: dict[str, str] = {
+    "camera_pose": "Kamera Pose",
+    "camera_aruco": "Kamera + ArUco",
+    "imu_6dof": "IMU 6-DOF",
+}
+
+_COMPLETION_STATUS_LABELS_ID: dict[str, str] = {
+    "completed": "Selesai Penuh",
+    "manual_stop": "Dihentikan Manual",
+}
+
+
+def format_sensor_mode_label(sensor_mode: str) -> str:
+    """Translate internal sensor_mode identifiers into Indonesian display labels."""
+    return _SENSOR_MODE_LABELS_ID.get(sensor_mode, sensor_mode)
+
+
+def format_completion_status_label(completion_status: str) -> str:
+    """Translate internal completion_status identifiers into Indonesian display labels."""
+    return _COMPLETION_STATUS_LABELS_ID.get(completion_status, completion_status)
+
 
 @dataclass(frozen=True)
 class Participant:
