@@ -38,7 +38,7 @@ Di layar `2. Persiapan`:
   meluruskan kedua lengan ke depan, lalu ikuti aba-aba **tutup mata** 6 detik
   hingga terdengar bunyi *Mulai* sebelum mulai berjalan di tempat).
   * Di menu `Pengaturan` (pojok kanan atas), Anda dapat mengatur `Target Langkah`,
-    `Sensitivitas Langkah` (`Standar` atau `Sensitif / Angkatan Rendah`),
+    `Sensitivitas Langkah` (`Standar (~6,5 cm)` atau `Langkah Rendah / Lansia (~4,5 cm)`),
     `Profil Lensa ArUco` (`Otomatis`/`Webcam`/`HP`), serta `Bisukan Audio`.
     Semua pengaturan tersimpan otomatis antar sesi aplikasi.
 - **Mode Mulai Kalibrasi (Opsional untuk uji coba sendirian / hands-free):**

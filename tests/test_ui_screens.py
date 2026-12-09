@@ -1788,10 +1788,18 @@ def test_camera_probing_guard_blocks_premature_worker_start_when_controls_change
         assert win._camera_probing is True
         win.prep_screen.aruco_radio.setChecked(True)
         win.prep_screen.rotation_combo.setCurrentIndex(1)
+        win.open_settings_dialog()
         probe_events.append(workers[0].started_count)
 
-    QTimer.singleShot(40, _mid_probe_toggle)
-    win.participant_screen.continue_button.click()
+    from PySide6.QtWidgets import QDialog
+
+    original_exec = SettingsDialog.exec
+    SettingsDialog.exec = lambda self: int(QDialog.DialogCode.Accepted)
+    try:
+        QTimer.singleShot(40, _mid_probe_toggle)
+        win.participant_screen.continue_button.click()
+    finally:
+        SettingsDialog.exec = original_exec
 
     assert probe_events == [0]
     assert workers[0].started_count == 1

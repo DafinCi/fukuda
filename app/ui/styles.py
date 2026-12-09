@@ -404,5 +404,6 @@ def format_clinical_angle_deg(value_deg: float) -> str:
         return "+0.0°"
     abs_val = abs(val)
     if (4.95 <= abs_val < 5.0) or (29.95 <= abs_val < 30.0):
-        return f"{val:+.2f}°"
+        trunc = math.copysign(math.floor(abs_val * 100.0) / 100.0, val)
+        return f"{trunc:+.2f}°"
     return f"{val:+.1f}°"

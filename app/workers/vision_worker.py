@@ -118,7 +118,7 @@ class VisionWorker(QThread):
         resolved_lens = (
             _validate_lens_profile(lens_profile)
             if lens_profile is not None
-            else self._lens_profile
+            else None
         )
         with self._lock:
             self._desired_camera_index = idx
@@ -148,12 +148,12 @@ class VisionWorker(QThread):
         resolved_sens = (
             _validate_step_sensitivity(step_sensitivity)
             if step_sensitivity is not None
-            else self._step_sensitivity
+            else None
         )
         resolved_lens = (
             _validate_lens_profile(lens_profile)
             if lens_profile is not None
-            else self._lens_profile
+            else None
         )
 
         with self._lock:
@@ -340,7 +340,8 @@ class VisionWorker(QThread):
         kind = cmd[0]
         if kind == "configure_mode":
             mode = cmd[1]
-            lens_profile = cmd[2] if len(cmd) > 2 else self._lens_profile
+            raw_lens = cmd[2] if len(cmd) > 2 else None
+            lens_profile = raw_lens if raw_lens is not None else self._lens_profile
             if self._engine.state in ("CALIBRATING", "READY_COUNTDOWN", "RUNNING"):
                 return
             self._auto_start.reset_countdown()
@@ -369,7 +370,9 @@ class VisionWorker(QThread):
             return
 
         if kind == "begin_precheck":
-            _, height_cm, mode, target_steps, step_sensitivity, lens_profile = cmd
+            _, height_cm, mode, target_steps, raw_sens, raw_lens = cmd
+            step_sensitivity = raw_sens if raw_sens is not None else self._step_sensitivity
+            lens_profile = raw_lens if raw_lens is not None else self._lens_profile
             self._last_precheck_args = (
                 height_cm,
                 mode,

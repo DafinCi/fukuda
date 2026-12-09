@@ -1072,3 +1072,35 @@ def test_vision_worker_ready_countdown_dual_aruco_offsets_rotated_diag_and_stop_
     assert detector.closed is True
 
 
+def test_vision_worker_preserves_queued_lens_and_sensitivity_across_sync_calls(qtbot):
+    cfg = load_config()
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    cam = _ScriptedCamera(frames=[blank_frame], loop_last=True, delay_s=0.015)
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        camera_factory=lambda idx: cam,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    worker.set_lens_profile("phone")
+    worker.set_step_sensitivity("low_lift")
+    # Simulate _sync_worker_precheck calling configure/begin_precheck with omitted optionals
+    worker.configure(0, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(
+        lambda: worker._last_precheck_args is not None and worker._lens_profile == "phone",
+        timeout=4000,
+    )
+    assert worker._step_sensitivity == "low_lift"
+    assert worker._last_precheck_args[3] == "low_lift"
+    assert worker._last_precheck_args[4] == "phone"
+    assert worker.stop_worker() is True
+
+

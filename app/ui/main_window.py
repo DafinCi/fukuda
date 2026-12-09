@@ -99,15 +99,15 @@ class SettingsDialog(QDialog):
         self.target_steps_spin.setSuffix(" langkah")
 
         self.step_sensitivity_combo = QComboBox()
-        self.step_sensitivity_combo.addItem("Standar (35% rasio bahu)", "standard")
-        self.step_sensitivity_combo.addItem("Sensitif / Angkatan Rendah (22%)", "low_lift")
+        self.step_sensitivity_combo.addItem("Standar (~6,5 cm)", "standard")
+        self.step_sensitivity_combo.addItem("Langkah Rendah / Lansia (~4,5 cm)", "low_lift")
         sens_idx = self.step_sensitivity_combo.findData(str(step_sensitivity))
         self.step_sensitivity_combo.setCurrentIndex(sens_idx if sens_idx >= 0 else 0)
 
         self.lens_profile_combo = QComboBox()
         self.lens_profile_combo.addItem("Otomatis (Deteksi Rasio Frame)", "auto")
-        self.lens_profile_combo.addItem("Webcam Laptop / USB (~60° HFOV)", "webcam")
-        self.lens_profile_combo.addItem("Kamera HP / DroidCam (~69° HFOV)", "phone")
+        self.lens_profile_combo.addItem("Webcam Laptop / USB (~62° HFOV)", "webcam")
+        self.lens_profile_combo.addItem("Kamera HP / DroidCam (~75° HFOV)", "phone")
         lens_idx = self.lens_profile_combo.findData(str(lens_profile))
         self.lens_profile_combo.setCurrentIndex(lens_idx if lens_idx >= 0 else 0)
 
@@ -602,6 +602,7 @@ class MainWindow(QMainWindow):
                 self._prep_screen is not None
                 and self.stacked_widget.currentWidget() is self._prep_screen
                 and self.active_participant is not None
+                and not self._camera_probing
             ):
                 self._sync_worker_precheck(ensure_running=self._start_camera)
         finally:

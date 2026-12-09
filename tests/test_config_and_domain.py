@@ -278,6 +278,8 @@ def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatte
     assert format_clinical_angle_deg(-29.96) == "-29.96°"
     assert format_clinical_angle_deg(-4.96) == "-4.96°"
     assert format_clinical_angle_deg(4.95) == "+4.95°"
+    assert format_clinical_angle_deg(4.996) == "+4.99°"
+    assert format_clinical_angle_deg(-29.996) == "-29.99°"
     assert format_clinical_angle_deg(30.0) == "+30.0°"
     assert format_clinical_angle_deg(-12.34) == "-12.3°"
     assert format_clinical_angle_deg(-0.0) == "+0.0°"
