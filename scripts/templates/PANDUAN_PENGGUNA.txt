@@ -17,22 +17,30 @@ c. Klik ganda shortcut di Desktop untuk membuka aplikasi.
 
 2. SETUP KAMERA & LAYAR PERSIAPAN
 ------------------------------------------------------------------------
-Gunakan salah satu kamera berikut (tinggi kamera ±100–120 cm, setinggi
-pinggang/dada, pastikan seluruh tubuh dari kepala/bahu hingga mata kaki masuk frame):
-- Webcam laptop (landscape 16:9)          : jarak 3,5–4,0 meter dari peserta.
-- iPhone via DroidCam / Camo USB (9:16)   : jarak 2,5–3,0 meter dari peserta.
+Gunakan salah satu kamera berikut (tinggi kamera ±90–105 cm, setinggi
+pinggang/perut atas, pastikan seluruh tubuh dari kepala hingga mata kaki masuk frame):
+- Webcam laptop (landscape 16:9)          : jarak 3,0–3,8 meter dari peserta.
+- Kamera HP via DroidCam / Camo USB (9:16) : jarak 2,0–2,7 meter dari peserta.
 
 Di layar `2. Persiapan`:
 - Pilih perangkat kamera pada dropdown (klik `Refresh Kamera` bila baru mencolok HP).
   Untuk HP Android/iPhone via DroidCam, **Kamera Belakang** sangat disarankan
-  (gambar normal & lebih tajam pada jarak 2,5–3,0 m).
+  (gambar normal & lebih tajam pada jarak 2,0–2,7 m).
 - Atur `Rotasi` (0° / 90° / 180° / 270°) sampai posisi tubuh berdiri tegak.
-- Atur `Cerminkan Horizontal (Mirror / Flip)`: **matikan/jangan centang** untuk
-  kamera belakang, atau **centang** apabila memakai **kamera depan (selfie)** /
-  feed DroidCam yang terbalik cermin agar kartu ArUco terbaca dan arah
-  Kiri/Kanan klinis sesuai sisi anatomi peserta.
+- Atur cermin (*Mirror*):
+  * `Koreksi Input Kamera Depan Terbalik (Un-Mirror Sensor)`: **jangan centang**
+    untuk kamera belakang; **centang** hanya bila feed kamera depan (selfie)/DroidCam
+    memang terbalik cermin agar kartu ArUco terbaca dan arah Kiri/Kanan akurat.
+  * `Tampilan Layar Seperti Cermin (Hanya Visual)`: centang bila ingin melihat
+    preview video seperti bercermin tanpa memengaruhi perhitungan sudut/ArUco.
 - Pastikan seluruh indikator kesiapan berwarna hijau sebelum menekan
-  `Mulai Kalibrasi` (berdiri diam 3 detik dengan dua lengan lurus ke depan).
+  `Mulai Kalibrasi` (Kalibrasi dilakukan 2 tahap: 3 detik **mata terbuka** sambil
+  meluruskan kedua lengan ke depan, lalu ikuti aba-aba **tutup mata** 6 detik
+  hingga terdengar bunyi *Mulai* sebelum mulai berjalan di tempat).
+  * Di menu `Pengaturan` (pojok kanan atas), Anda dapat mengatur `Target Langkah`,
+    `Sensitivitas Langkah` (`Standar` atau `Sensitif / Angkatan Rendah`),
+    `Profil Lensa ArUco` (`Otomatis`/`Webcam`/`HP`), serta `Bisukan Audio`.
+    Semua pengaturan tersimpan otomatis antar sesi aplikasi.
 - **Mode Mulai Kalibrasi (Opsional untuk uji coba sendirian / hands-free):**
   Secara default aplikasi memakai mode `Manual (Klik Tombol)`. Jika ingin
   memulai tanpa menyentuh laptop, pilih `Otomatis (Tahan Diam 3 Detik)`:
@@ -53,13 +61,15 @@ b. WAJIB cetak dengan skala **100% / Actual Size** (JANGAN pilih Fit to Page).
 c. Ukur garis penggaris verifikasi di kertas dengan penggaris fisik:
    panjangnya harus tepat **5,0 cm** (ukuran kotak hitam marker: 14 x 14 cm).
 d. Potong dengan menyisakan bingkai putih minimal 1 cm di sekeliling kotak
-   hitam, lalu tempel rata dan tegak di dada atau pinggang depan peserta
-   menghadap kamera (hindari tertutup kedua lengan yang diluruskan).
+   hitam, pastikan label `^ ATAS ^` menghadap KE ATAS (tegak lurus), lalu tempel
+   rata dan tegak di **pinggang atau perut atas** peserta menghadap kamera
+   (hindari tertutup kedua lengan yang diluruskan).
 e. Di layar `2. Persiapan`, pilih mode `Kamera + ArUco (Akurasi Tinggi)`.
    * Jika indikator kuning `Marker ArUco: Terbalik (Mirror)` muncul, klik
      tombol cepat `Aktifkan Cermin Horizontal Sekarang` (atau gunakan kamera
-     belakang / matikan Mirror di DroidCam, dan pastikan cetakan kertas tidak
-     terbalik cermin).
+     belakang / matikan Mirror di DroidCam).
+   * Jika indikator kuning `Marker ArUco: Miring / Terbalik` muncul, periksa
+     apakah kartu tertempel miring/terbalik (pastikan tulisan `ATAS` di atas).
    * Jika indikator kuning `Marker ArUco: Salah ID` muncul, cetak ulang
      `app\assets\aruco_marker_14cm.pdf` (wajib DICT_4X4_50 ID `0`).
 
@@ -74,11 +84,12 @@ c. AMAN: Semua data peserta & hasil tes di `data\fukuda.db`, hasil ekspor
    CSV/Excel di `data\exports\`, folder `runtime\`, model AI, dan audio
    tidak tersentuh maupun terhapus.
 
-Catatan Audio Aba-aba:
-File aba-aba offline (`kalibrasi.wav`, `mulai.wav`, `setengah.wav`,
-`selesai.wav`, dan `siap_beep.wav`) di `app\assets\audio\*.wav` dapat diganti
-kapan saja dengan rekaman suara Bahasa Indonesia (.wav PCM) menggunakan nama
-file yang sama tanpa perlu mengubah kode aplikasi.
+Catatan Audio Aba-aba & Ekspor Data:
+- File aba-aba offline (`kalibrasi.wav`, `mulai.wav`, `setengah.wav`,
+  `selesai.wav`, `siap_beep.wav`, dan `gagal.wav`) di `app\assets\audio\*.wav`
+  dapat diganti dengan rekaman .wav PCM menggunakan nama file yang sama.
+- Ekspor `Export Excel (.xlsx)` di layar `5. Riwayat` menghasilkan workbook 3 tab
+  (`Data FST`, `Data SPSS`, dan `Keterangan`) yang langsung siap olah di SPSS/Excel.
 
 5. TROUBLESHOOTING CEPAT
 ------------------------------------------------------------------------

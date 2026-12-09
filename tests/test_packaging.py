@@ -14,6 +14,7 @@ def test_patch_zip_is_under_100kb_and_excludes_data_and_heavy_assets():
         names = zf.namelist()
         assert any(n.endswith("app/main.py") for n in names)
         assert "app/data/database.py" in names
+        assert "app/data/settings_store.py" in names
         assert all(n.startswith("app/") for n in names)
         assert not any(
             n.startswith(("data/", "FukudaFST/data/", "runtime/", "FukudaFST/runtime/"))
@@ -73,7 +74,11 @@ def test_patch_extract_preserves_data_and_models_and_launchers_use_relative_path
         assert "FukudaFST/Debug_Fukuda_FST.bat" in full_names
         assert "FukudaFST/PANDUAN_PENGGUNA.txt" in full_names
         assert "FukudaFST/app/main.py" in full_names
+        assert "FukudaFST/app/data/settings_store.py" in full_names
         assert "FukudaFST/app/assets/models/pose_landmarker_full.task" in full_names
+        assert "FukudaFST/app/assets/aruco_marker_14cm.pdf" in full_names
+        assert "FukudaFST/app/assets/audio/gagal.wav" in full_names
+        assert "FukudaFST/app/assets/audio/siap_beep.wav" in full_names
         assert "FukudaFST/runtime/pythonw.exe" in full_names
         assert "FukudaFST/data/exports/" in full_names
         assert "FukudaFST/data/logs/" in full_names
