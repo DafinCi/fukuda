@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import sys
+from typing import Any
 
 import cv2
 import numpy as np
@@ -42,6 +43,18 @@ def transform_frame(
     if out is frame_bgr:
         return frame_bgr.copy()
     return out
+
+
+def _configure_hd_capture(cap: Any) -> None:
+    """Request MJPG 1280x720 HD stream on live capture without breaking legacy mocks."""
+    if not hasattr(cap, "set"):
+        return
+    try:
+        cap.set(cv2.CAP_PROP_FOURCC, float(cv2.VideoWriter_fourcc(*"MJPG")))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280.0)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720.0)
+    except Exception:
+        pass
 
 
 def _open_capture(index: int) -> cv2.VideoCapture | None:
@@ -97,6 +110,8 @@ class CameraStream:
         """Open the configured camera stream, returning True on success."""
         self.release()
         self._cap = _open_capture(self.index)
+        if self._cap is not None:
+            _configure_hd_capture(self._cap)
         return self._cap is not None
 
     def read(self) -> tuple[bool, np.ndarray | None]:

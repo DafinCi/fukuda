@@ -1,6 +1,7 @@
 """100% offline MediaPipe PoseLandmarker wrapper and skeleton overlay renderer."""
 
 from pathlib import Path
+from typing import Any
 
 import cv2
 import mediapipe as mp
@@ -78,17 +79,14 @@ class OfflinePoseDetector:
             return None
 
         raw_landmarks = result.pose_landmarks[0]
-        landmarks: dict[str, Landmark2D] = {}
-        for idx, name in _LANDMARK_INDEX_MAP.items():
-            if idx >= len(raw_landmarks):
-                continue
-            lm = raw_landmarks[idx]
-            landmarks[name] = Landmark2D(
-                x=0.0 if lm.x is None else float(lm.x),
-                y=0.0 if lm.y is None else float(lm.y),
-                z=0.0 if lm.z is None else float(lm.z),
-                visibility=0.0 if lm.visibility is None else float(lm.visibility),
-            )
+        landmarks = _extract_landmark_map(raw_landmarks)
+
+        raw_world_list = getattr(result, "pose_world_landmarks", None)
+        world_landmarks = (
+            _extract_landmark_map(raw_world_list[0])
+            if raw_world_list
+            else None
+        )
 
         height, width = frame_bgr.shape[:2]
         return PoseFrame(
@@ -96,6 +94,7 @@ class OfflinePoseDetector:
             landmarks=landmarks,
             frame_width=int(width),
             frame_height=int(height),
+            world_landmarks=world_landmarks,
         )
 
     def close(self) -> None:
@@ -109,6 +108,21 @@ class OfflinePoseDetector:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _extract_landmark_map(raw_landmarks: Any) -> dict[str, Landmark2D]:
+    landmarks: dict[str, Landmark2D] = {}
+    for idx, name in _LANDMARK_INDEX_MAP.items():
+        if idx >= len(raw_landmarks):
+            continue
+        lm = raw_landmarks[idx]
+        landmarks[name] = Landmark2D(
+            x=0.0 if lm.x is None else float(lm.x),
+            y=0.0 if lm.y is None else float(lm.y),
+            z=0.0 if lm.z is None else float(lm.z),
+            visibility=0.0 if lm.visibility is None else float(lm.visibility),
+        )
+    return landmarks
 
 
 def _to_contiguous_rgb(frame_bgr: np.ndarray) -> np.ndarray | None:

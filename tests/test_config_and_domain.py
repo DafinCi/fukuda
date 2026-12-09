@@ -185,3 +185,46 @@ def test_precheck_status_aruco_diagnostic_fields_default_to_none():
     assert st_diag.aruco_issue == "wrong_id"
     assert st_diag.aruco_detected_id == 5
 
+
+def test_new_config_defaults_user_settings_and_focal_estimation():
+    from app.models.domain import UserSettings
+    from app.sensors.base import (
+        SUPPORTED_LENS_PROFILES,
+        circular_mean_deg,
+        estimate_focal_px,
+    )
+
+    cfg = load_config()
+    assert cfg.start_countdown_duration_s == 6.0
+    assert cfg.lens_profile == "auto"
+    assert cfg.step_sensitivity == "standard"
+
+    us = UserSettings()
+    assert us.camera_index == 0
+    assert us.rotation_deg == 0
+    assert us.unmirror_input is False
+    assert us.preview_mirror is False
+    assert us.sensor_mode == "camera_pose"
+    assert us.lens_profile == "auto"
+    assert us.auto_start_enabled is False
+    assert us.target_steps == 50
+    assert us.muted is False
+    assert us.step_sensitivity == "standard"
+    with pytest.raises(FrozenInstanceError):
+        us.muted = True  # type: ignore[misc]
+
+    assert SUPPORTED_LENS_PROFILES == ("auto", "webcam", "phone")
+    assert estimate_focal_px(1280, 720, "auto") == pytest.approx(
+        estimate_focal_px(1280, 720, "webcam")
+    )
+    assert estimate_focal_px(720, 1280, "auto") == pytest.approx(
+        estimate_focal_px(720, 1280, "phone")
+    )
+    assert estimate_focal_px(1280, 720, "webcam") > estimate_focal_px(1280, 720, "phone")
+    with pytest.raises(ValueError):
+        estimate_focal_px(1280, 720, "fisheye")
+
+    assert abs(abs(circular_mean_deg([179.0, -179.0])) - 180.0) < 0.5
+    assert circular_mean_deg([]) == 0.0
+
+

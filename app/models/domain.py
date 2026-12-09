@@ -44,6 +44,7 @@ class PoseFrame:
     landmarks: dict[str, Landmark2D]
     frame_width: int
     frame_height: int
+    world_landmarks: dict[str, Landmark2D] | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,10 @@ class CalibrationBaseline:
     baseline_yaw_deg: float
     baseline_tilt_deg: float
     sample_count: int
+    baseline_pose_yaw_deg: float = 0.0
+    baseline_pose_tilt_deg: float = 0.0
+    optical_center_x_px: float | None = None
+    baseline_distance_cm: float = 300.0
 
 
 @dataclass(frozen=True)
@@ -173,3 +178,19 @@ class TestSessionRecord:
     tested_at: str
     summary: TestSummary
     examiner_notes: str
+
+
+@dataclass(frozen=True)
+class UserSettings:
+    """Persisted operator camera, sensor, and test preference settings."""
+
+    camera_index: int = 0
+    rotation_deg: int = 0
+    unmirror_input: bool = False
+    preview_mirror: bool = False
+    sensor_mode: str = "camera_pose"
+    lens_profile: str = "auto"
+    auto_start_enabled: bool = False
+    target_steps: int = 50
+    muted: bool = False
+    step_sensitivity: str = "standard"

@@ -7,6 +7,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ArucoOrientationProvider": ("app.sensors.aruco_provider", "ArucoOrientationProvider"),
     "OrientationProvider": ("app.sensors.base", "OrientationProvider"),
     "PoseOrientationProvider": ("app.sensors.pose_provider", "PoseOrientationProvider"),
+    "SUPPORTED_LENS_PROFILES": ("app.sensors.base", "SUPPORTED_LENS_PROFILES"),
+    "circular_mean_deg": ("app.sensors.base", "circular_mean_deg"),
+    "estimate_focal_px": ("app.sensors.base", "estimate_focal_px"),
 }
 
 __all__ = list(_EXPORTS)

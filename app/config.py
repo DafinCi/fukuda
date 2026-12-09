@@ -27,6 +27,9 @@ class AppConfig:
     auto_start_settle_s: float = 0.4
     auto_start_step_out_s: float = 1.0
     auto_start_stillness_ratio: float = 0.04
+    start_countdown_duration_s: float = 6.0
+    lens_profile: str = "auto"
+    step_sensitivity: str = "standard"
 
     def ensure_data_dirs(self) -> None:
         """Create writable runtime directories for SQLite, exports, and logs."""

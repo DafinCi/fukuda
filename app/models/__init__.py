@@ -13,6 +13,7 @@ from app.models.domain import (
     TestSessionRecord,
     TestSummary,
     TimeseriesPoint,
+    UserSettings,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "TestSessionRecord",
     "TestSummary",
     "TimeseriesPoint",
+    "UserSettings",
 ]

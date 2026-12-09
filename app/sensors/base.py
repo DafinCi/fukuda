@@ -1,7 +1,8 @@
 """Modular orientation provider protocol and angle smoothing utilities."""
 
-import math
+from collections.abc import Sequence
 from dataclasses import dataclass
+import math
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -53,6 +54,50 @@ def wrap_angle_deg(angle_deg: float) -> float:
     wrapped = (float(angle_deg) + 180.0) % 360.0 - 180.0
     # Keep +180 normalized cleanly while preserving -0.0 elimination.
     return 0.0 if wrapped == 0.0 else wrapped
+
+
+SUPPORTED_LENS_PROFILES: tuple[str, ...] = ("auto", "webcam", "phone")
+_WEBCAM_LONG_EDGE_FOV_DEG = 62.0
+_PHONE_LONG_EDGE_FOV_DEG = 75.0
+
+
+def estimate_focal_px(
+    width: int,
+    height: int,
+    lens_profile: str = "auto",
+) -> float:
+    """Estimate camera focal length in pixels from frame dimensions and lens profile."""
+    profile = str(lens_profile).strip().lower()
+    if profile not in SUPPORTED_LENS_PROFILES:
+        raise ValueError(
+            f"Unsupported lens_profile={lens_profile!r}; expected one of {SUPPORTED_LENS_PROFILES}"
+        )
+    w = float(width)
+    h = float(height)
+    if not (math.isfinite(w) and math.isfinite(h) and w > 0.0 and h > 0.0):
+        raise ValueError(f"Frame dimensions must be positive and finite, got {width}x{height}")
+
+    resolved = ("phone" if h > w else "webcam") if profile == "auto" else profile
+    fov_deg = _PHONE_LONG_EDGE_FOV_DEG if resolved == "phone" else _WEBCAM_LONG_EDGE_FOV_DEG
+    return (0.5 * max(w, h)) / math.tan(math.radians(0.5 * fov_deg))
+
+
+def circular_mean_deg(angles_deg: Sequence[float]) -> float:
+    """Compute circular mean in ``[-180.0, 180.0)`` safe across ``+/-180`` wrap-around."""
+    sin_sum = 0.0
+    cos_sum = 0.0
+    count = 0
+    for angle in angles_deg:
+        val = float(angle)
+        if not math.isfinite(val):
+            continue
+        rad = math.radians(val)
+        sin_sum += math.sin(rad)
+        cos_sum += math.cos(rad)
+        count += 1
+    if count == 0 or math.hypot(sin_sum, cos_sum) < 1e-12:
+        return 0.0
+    return wrap_angle_deg(math.degrees(math.atan2(sin_sum, cos_sum)))
 
 
 @dataclass

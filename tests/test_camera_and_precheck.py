@@ -218,6 +218,38 @@ def test_offline_pose_detector_maps_landmarks_and_enforces_monotonic_timestamps(
     assert pose1.landmarks["nose"].x == pytest.approx(0.0)
     assert pose1.landmarks["left_shoulder"].y == pytest.approx(0.22)
     assert pose1.landmarks["left_ankle"].visibility == 0.0
+    assert pose1.world_landmarks is None
+
+    # When pose_world_landmarks is populated, OfflinePoseDetector extracts all 11 world landmarks
+    fake_world_landmarks = [
+        SimpleNamespace(
+            x=0.1 * i,
+            y=-0.05 * i,
+            z=0.02 * i,
+            visibility=0.85,
+        )
+        for i in range(33)
+    ]
+
+    class FakeLandmarkerWithWorld(FakeLandmarker):
+        def detect_for_video(self, image, timestamp_ms: int):
+            captured_calls.append((image.numpy_view().copy(), timestamp_ms))
+            return SimpleNamespace(
+                pose_landmarks=[fake_landmarks],
+                pose_world_landmarks=[fake_world_landmarks],
+            )
+
+    monkeypatch.setattr(
+        "app.core.pose_detector.PoseLandmarker.create_from_options",
+        lambda _opts: FakeLandmarkerWithWorld(),
+    )
+    detector_world = OfflinePoseDetector(model_file)
+    pose_world = detector_world.detect(bgr, timestamp_ms=10)
+    assert pose_world is not None
+    assert pose_world.world_landmarks is not None
+    assert set(pose_world.world_landmarks.keys()) == expected_keys
+    assert pose_world.world_landmarks["left_shoulder"].x == pytest.approx(1.1)
+    assert pose_world.world_landmarks["left_shoulder"].z == pytest.approx(0.22)
 
     fake_instance.return_empty = True
     assert detector.detect(bgr, timestamp_ms=200) is None
@@ -337,4 +369,45 @@ def test_precheck_reports_mirrored_and_wrong_id_aruco_messages():
     assert st_pose.ready is True
     assert st_pose.aruco_issue is None
     assert st_pose.aruco_detected_id is None
+
+
+def test_camera_stream_requests_720p_mjpg_on_open_but_not_during_list_cameras(monkeypatch):
+    set_calls: list[tuple[int, int, float]] = []
+
+    class FakeCapture:
+        def __init__(self, index: int, api: int | None = None) -> None:
+            self.index = index
+            self.api = api
+            self.released = False
+
+        def isOpened(self) -> bool:
+            return self.index == 0 and not self.released
+
+        def set(self, prop_id: int, value: float) -> bool:
+            set_calls.append((self.index, int(prop_id), float(value)))
+            return True
+
+        def getBackendName(self) -> str:
+            return "DSHOW"
+
+        def release(self) -> None:
+            self.released = True
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: FakeCapture(index, api),
+    )
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+
+    devices = list_cameras(max_index=2)
+    assert len(devices) == 1
+    assert set_calls == []
+
+    stream = CameraStream(index=0)
+    assert stream.open() is True
+    props = {prop_id: value for _, prop_id, value in set_calls}
+    assert props[cv2.CAP_PROP_FOURCC] == float(cv2.VideoWriter_fourcc(*"MJPG"))
+    assert props[cv2.CAP_PROP_FRAME_WIDTH] == 1280.0
+    assert props[cv2.CAP_PROP_FRAME_HEIGHT] == 720.0
+    stream.release()
 
