@@ -20,6 +20,19 @@ def _is_valid(lm: Landmark2D | None, min_vis: float = _LANDMARK_MIN_VISIBILITY) 
     )
 
 
+def _isotropic_disp(
+    cx: float,
+    cy: float,
+    ref_x: float,
+    ref_y: float,
+    ref_span: float,
+    pose: PoseFrame | None,
+) -> float:
+    w = float(pose.frame_width) if (pose is not None and pose.frame_width > 0) else 1.0
+    h = float(pose.frame_height) if (pose is not None and pose.frame_height > 0) else 1.0
+    return math.hypot((cx - ref_x) * w, (cy - ref_y) * h) / max(1.0, ref_span * h)
+
+
 def _extract_torso_geometry(pose: PoseFrame | None) -> tuple[float, float, float] | None:
     """Return ``(torso_cx, torso_cy, body_span_norm)`` in normalized frame coords."""
     if pose is None:
@@ -272,7 +285,9 @@ class AutoStartTracker:
             )
 
         if self._state == "DISARMED":
-            if not precheck_ready:
+            geometry = _extract_torso_geometry(pose)
+            stepped_out = (geometry is None) or not (0.15 <= geometry[0] <= 0.85)
+            if stepped_out:
                 if self._step_out_start_s is None:
                     self._step_out_start_s = now
                 absent_s = max(0.0, now - self._step_out_start_s)
@@ -370,7 +385,9 @@ class AutoStartTracker:
 
                 assert self._settle_x is not None and self._settle_y is not None
                 settle_ref_span = max(_MIN_BODY_SPAN_NORM, self._settle_span or body_span)
-                settle_disp = math.hypot(cx - self._settle_x, cy - self._settle_y) / settle_ref_span
+                settle_disp = _isotropic_disp(
+                    cx, cy, self._settle_x, self._settle_y, settle_ref_span, pose
+                )
                 if settle_disp > self.stillness_ratio:
                     self._settle_start_s = now
                     self._settle_x = cx
@@ -414,7 +431,7 @@ class AutoStartTracker:
 
         assert self._anchor_x is not None and self._anchor_y is not None
         ref_span = max(_MIN_BODY_SPAN_NORM, self._anchor_span or body_span)
-        norm_disp = math.hypot(cx - self._anchor_x, cy - self._anchor_y) / ref_span
+        norm_disp = _isotropic_disp(cx, cy, self._anchor_x, self._anchor_y, ref_span, pose)
         if norm_disp > self.stillness_ratio:
             self._clear_countdown()
             self._state = "ARMED"

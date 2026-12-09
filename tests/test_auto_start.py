@@ -231,3 +231,51 @@ def test_auto_start_status_is_frozen():
     )
     with pytest.raises(FrozenInstanceError):
         status.state = "DISABLED"  # type: ignore[misc]
+
+
+def test_auto_start_stillness_is_isotropic_across_16_9_and_9_16_and_disarm_ignores_in_place_aruco_cover():
+    def _pose_dims(w: int, h: int, shift_px_x: float) -> PoseFrame:
+        # Body height in pixels = 0.70 * h -> 500 px on both frames; shift_x in normalized coords = shift_px_x / w
+        body_norm = 500.0 / float(h)
+        head_y = 0.50 - 0.5 * body_norm
+        ankle_y = 0.50 + 0.5 * body_norm
+        sx = shift_px_x / float(w)
+        lm = {
+            "nose": Landmark2D(0.5 + sx, head_y, 0.0, 0.95),
+            "left_shoulder": Landmark2D(0.58 + sx, head_y + 0.15 * body_norm, 0.0, 0.95),
+            "right_shoulder": Landmark2D(0.42 + sx, head_y + 0.15 * body_norm, 0.0, 0.95),
+            "left_hip": Landmark2D(0.56 + sx, head_y + 0.50 * body_norm, 0.0, 0.95),
+            "right_hip": Landmark2D(0.44 + sx, head_y + 0.50 * body_norm, 0.0, 0.95),
+            "left_ankle": Landmark2D(0.56 + sx, ankle_y, 0.0, 0.95),
+            "right_ankle": Landmark2D(0.44 + sx, ankle_y, 0.0, 0.95),
+        }
+        return PoseFrame(timestamp_s=0.0, landmarks=lm, frame_width=w, frame_height=h)
+
+    still_results = []
+    for w, h in ((1280, 720), (720, 1280)):
+        tr = AutoStartTracker(
+            hold_duration_s=3.0,
+            step_out_duration_s=1.0,
+            stillness_ratio=0.04,
+            settle_duration_s=0.0,
+        )
+        tr.set_enabled(True)
+        tr.update(True, _pose_dims(w, h, 0.0), 0.0)
+        # 28 px shift / 500 px body height = 0.056 > 0.04 -> MUST reset identically on 16:9 and 9:16!
+        st, _, _ = tr.update(True, _pose_dims(w, h, 28.0), 0.2)
+        still_results.append(st.is_still)
+    assert still_results == [False, False]
+
+    # When DISARMED, covering ArUco marker in place (precheck_ready=False, centered pose) MUST NOT rearm
+    tracker = AutoStartTracker(hold_duration_s=3.0, step_out_duration_s=1.0)
+    tracker.set_enabled(True)
+    tracker.disarm("Kalibrasi gagal")
+    for t in (0.0, 0.6, 1.2, 2.0):
+        st, _, _ = tracker.update(False, _pose(t, shift_x=0.0), t)
+        assert st.state == "DISARMED"
+
+    # Stepping out laterally (torso_cx outside [0.15, 0.85]) for >= 1.0 s rearms cleanly
+    st_wait, _, _ = tracker.update(False, _pose(3.0, shift_x=0.40), 3.0)
+    assert st_wait.state == "DISARMED"
+    st_rearmed, _, _ = tracker.update(False, _pose(4.1, shift_x=0.40), 4.1)
+    assert st_rearmed.state == "ARMED"

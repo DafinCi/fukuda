@@ -411,3 +411,66 @@ def test_camera_stream_requests_720p_mjpg_on_open_but_not_during_list_cameras(mo
     assert props[cv2.CAP_PROP_FRAME_HEIGHT] == 720.0
     stream.release()
 
+
+def test_precheck_fails_when_head_cut_off_and_passes_portrait_9_16_at_0_34_span():
+    bright_land = np.full((720, 1280, 3), 130, dtype=np.uint8)
+    bright_port = np.full((1280, 720, 3), 130, dtype=np.uint8)
+    checker = PreTestChecker(require_aruco=False)
+
+    # Shoulders..ankles visible in [0.15, 0.90], but head landmarks cropped off (y = -0.01)
+    cut_head = _full_body_pose(head_y=-0.01, ankle_y=0.88)
+    res_cut = checker.evaluate(bright_land, cut_head)
+    assert res_cut.full_body_visible is False
+    assert res_cut.ready is False
+    assert any("kepala" in m.lower() for m in res_cut.messages)
+
+    # Low-vis head landmarks also fail
+    low_vis_head = _full_body_pose(head_y=0.12, ankle_y=0.88)
+    for k in ("nose", "left_ear", "right_ear"):
+        low_vis_head.landmarks[k] = Landmark2D(0.5, 0.12, 0.0, 0.1)
+    res_low_vis = checker.evaluate(bright_land, low_vis_head)
+    assert res_low_vis.full_body_visible is False
+    assert res_low_vis.ready is False
+
+    # body_span = 0.34 -> OK on portrait 9:16 (720x1280), too far on landscape 16:9 (1280x720)
+    span_34_port = PoseFrame(
+        timestamp_s=0.0,
+        landmarks=_full_body_pose(head_y=0.30, ankle_y=0.64).landmarks,
+        frame_width=720,
+        frame_height=1280,
+    )
+    span_34_land = PoseFrame(
+        timestamp_s=0.0,
+        landmarks=_full_body_pose(head_y=0.30, ankle_y=0.64).landmarks,
+        frame_width=1280,
+        frame_height=720,
+    )
+    assert checker.evaluate(bright_port, span_34_port).scale_ok is True
+    assert checker.evaluate(bright_land, span_34_land).scale_ok is False
+
+
+def test_precheck_detects_backlit_silhouette_and_rotated_aruco_guidance():
+    # Bright background (230) with dark torso silhouette (25) inside shoulder-hip box
+    backlit = np.full((480, 640, 3), 230, dtype=np.uint8)
+    backlit[int(0.28 * 480) : int(0.52 * 480), int(0.40 * 640) : int(0.60 * 640)] = 25
+
+    pose = _full_body_pose()
+    checker_pose = PreTestChecker(require_aruco=False)
+    st_backlit = checker_pose.evaluate(backlit, pose)
+    assert st_backlit.lighting_ok is False
+    assert st_backlit.ready is False
+    assert any("siluet" in m.lower() or "cahaya latar" in m.lower() for m in st_backlit.messages)
+
+    bright = np.full((480, 640, 3), 150, dtype=np.uint8)
+    checker_aruco = PreTestChecker(require_aruco=True)
+    st_rot = checker_aruco.evaluate(
+        bright,
+        pose,
+        aruco_detected=False,
+        aruco_issue="rotated",
+        aruco_detected_id=0,
+    )
+    assert st_rot.ready is False
+    assert st_rot.aruco_issue == "rotated"
+    assert any("ATAS" in m and "miring" in m.lower() for m in st_rot.messages)
+
