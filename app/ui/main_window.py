@@ -9,6 +9,7 @@ from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QImage
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -27,7 +28,8 @@ from PySide6.QtWidgets import (
 from app.audio.cue_player import AudioCuePlayer
 from app.config import AppConfig
 from app.data.database import Database, SessionRepository
-from app.models.domain import AutoStartStatus, Participant, TestSummary
+from app.data.settings_store import SettingsStore
+from app.models.domain import AutoStartStatus, Participant, TestSummary, UserSettings
 from app.ui.screens.participant_screen import ParticipantScreen
 from app.ui.styles import CLINICAL_STYLESHEET
 from app.workers.background_task import run_off_main_thread
@@ -72,18 +74,20 @@ class _ErrorBanner(QFrame):
 
 
 class SettingsDialog(QDialog):
-    """Modal settings dialog for configurable target steps and audio mute."""
+    """Modal settings dialog for configurable target steps, sensitivity, lens, and audio mute."""
 
     def __init__(
         self,
         *,
         target_steps: int,
         muted: bool,
+        step_sensitivity: str = "standard",
+        lens_profile: str = "auto",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Pengaturan Tes FST")
-        self.setMinimumWidth(340)
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -94,10 +98,25 @@ class SettingsDialog(QDialog):
         self.target_steps_spin.setValue(int(target_steps))
         self.target_steps_spin.setSuffix(" langkah")
 
+        self.step_sensitivity_combo = QComboBox()
+        self.step_sensitivity_combo.addItem("Standar (35% rasio bahu)", "standard")
+        self.step_sensitivity_combo.addItem("Sensitif / Angkatan Rendah (22%)", "low_lift")
+        sens_idx = self.step_sensitivity_combo.findData(str(step_sensitivity))
+        self.step_sensitivity_combo.setCurrentIndex(sens_idx if sens_idx >= 0 else 0)
+
+        self.lens_profile_combo = QComboBox()
+        self.lens_profile_combo.addItem("Otomatis (Deteksi Rasio Frame)", "auto")
+        self.lens_profile_combo.addItem("Webcam Laptop / USB (~60° HFOV)", "webcam")
+        self.lens_profile_combo.addItem("Kamera HP / DroidCam (~69° HFOV)", "phone")
+        lens_idx = self.lens_profile_combo.findData(str(lens_profile))
+        self.lens_profile_combo.setCurrentIndex(lens_idx if lens_idx >= 0 else 0)
+
         self.mute_checkbox = QCheckBox("Bisukan semua aba-aba suara")
         self.mute_checkbox.setChecked(bool(muted))
 
         form.addRow("Target Langkah Default:", self.target_steps_spin)
+        form.addRow("Sensitivitas Langkah:", self.step_sensitivity_combo)
+        form.addRow("Profil Lensa ArUco:", self.lens_profile_combo)
         form.addRow("Audio Aba-aba:", self.mute_checkbox)
         layout.addLayout(form)
 
@@ -155,11 +174,25 @@ class MainWindow(QMainWindow):
         self._worker_factory = worker_factory
         self._camera_lister = camera_lister
         self._cameras_loaded = False
+        self._camera_probing = False
         self._camera_probe_token = 0
         self._active_event_loops: set[QEventLoop] = set()
         self._closing = False
 
-        self.target_steps: int = int(config.target_steps)
+        self._settings_store = SettingsStore(config.data_dir / "settings.json")
+        if self._settings_store.path.is_file():
+            self._user_settings = self._settings_store.load()
+        else:
+            self._user_settings = UserSettings(
+                target_steps=int(config.target_steps),
+                lens_profile=str(config.lens_profile),
+                step_sensitivity=str(config.step_sensitivity),
+            )
+
+        self.target_steps: int = int(self._user_settings.target_steps)
+        self._lens_profile: str = str(self._user_settings.lens_profile)
+        self._step_sensitivity: str = str(self._user_settings.step_sensitivity)
+        self._preview_mirror: bool = bool(self._user_settings.preview_mirror)
         self.active_participant: Participant | None = None
         self._pending_summary: TestSummary | None = None
         self._pending_participant: Participant | None = None
@@ -176,7 +209,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Fukuda Stepping Test (FST) — Alat Ukur Fisioterapi")
         self.resize(1180, 700)
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(920, 540)
         self.setStyleSheet(CLINICAL_STYLESHEET)
 
         # Defer QtMultimedia WAV loading until after window.show() first paint
@@ -184,6 +217,13 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._connect_core_signals()
+
+        muted_pref = bool(self._user_settings.muted)
+        self.mute_button.blockSignals(True)
+        self.mute_button.setChecked(muted_pref)
+        self.mute_button.blockSignals(False)
+        self.audio_player.set_muted(muted_pref)
+        self.mute_button.setText("Audio: Bisu" if muted_pref else "Audio: Aktif")
 
         # Custom worker_factory (e.g. lightweight mock in tests) is cheap to wire immediately;
         # real VisionWorker (cv2/numpy) is created lazily on entering Screen 2 or post-show.
@@ -223,6 +263,10 @@ class MainWindow(QMainWindow):
 
             self._worker = VisionWorker(config=self._config, parent=self)
         if self._worker is not None:
+            if hasattr(self._worker, "set_lens_profile"):
+                self._worker.set_lens_profile(self._lens_profile)
+            if hasattr(self._worker, "set_step_sensitivity"):
+                self._worker.set_step_sensitivity(self._step_sensitivity)
             self._connect_worker_signals(self._worker)
         return self._worker
 
@@ -260,7 +304,9 @@ class MainWindow(QMainWindow):
 
             screen = PrepScreen(self._config)
             screen.set_target_steps(self.target_steps)
+            screen.apply_user_settings(self._user_settings)
             screen.camera_config_changed.connect(self._on_camera_config_changed)
+            screen.preview_mirror_changed.connect(self._on_preview_mirror_changed)
             screen.refresh_cameras_requested.connect(self.refresh_cameras)
             screen.start_calibration_requested.connect(self.start_calibration)
             screen.auto_start_mode_changed.connect(self._on_auto_start_mode_changed)
@@ -278,6 +324,7 @@ class MainWindow(QMainWindow):
             from app.ui.screens.test_screen import TestScreen
 
             screen = TestScreen(target_steps=self.target_steps)
+            screen.video_canvas.set_preview_mirror(self._preview_mirror)
             screen.manual_stop_requested.connect(self._on_manual_stop)
             screen.cancel_requested.connect(self._on_cancel_test)
             self._test_screen = screen
@@ -291,7 +338,7 @@ class MainWindow(QMainWindow):
             from app.ui.screens.review_screen import ReviewScreen
 
             screen = ReviewScreen()
-            screen.save_requested.connect(self._on_save_review)
+            screen.save_with_action_requested.connect(self._on_save_review_with_action)
             screen.discard_requested.connect(self._on_discard_review)
             self._review_screen = screen
             self._swap_stack_placeholder(self._review_placeholder, screen)
@@ -320,15 +367,15 @@ class MainWindow(QMainWindow):
         # Top navigation bar
         nav_bar = QFrame()
         nav_bar.setObjectName("TopNavBar")
-        nav_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        nav_bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         nav_layout = QHBoxLayout(nav_bar)
-        nav_layout.setContentsMargins(16, 10, 16, 10)
-        nav_layout.setSpacing(8)
+        nav_layout.setContentsMargins(12, 6, 12, 6)
+        nav_layout.setSpacing(6)
 
         app_title = QLabel("Fukuda Stepping Test")
         app_title.setObjectName("AppTitle")
         nav_layout.addWidget(app_title)
-        nav_layout.addSpacing(12)
+        nav_layout.addSpacing(8)
 
         self.nav_participant_btn = self._make_nav_button("1. Peserta")
         self.nav_prep_btn = self._make_nav_button("2. Persiapan")
@@ -519,6 +566,8 @@ class MainWindow(QMainWindow):
             dialog = SettingsDialog(
                 target_steps=self.target_steps,
                 muted=self.audio_player.is_muted,
+                step_sensitivity=self._step_sensitivity,
+                lens_profile=self._lens_profile,
                 parent=self,
             )
             if dialog.exec() != int(QDialog.DialogCode.Accepted):
@@ -526,14 +575,28 @@ class MainWindow(QMainWindow):
 
             new_steps = int(dialog.target_steps_spin.value())
             new_muted = bool(dialog.mute_checkbox.isChecked())
+            new_sens = str(dialog.step_sensitivity_combo.currentData() or "standard")
+            new_lens = str(dialog.lens_profile_combo.currentData() or "auto")
 
             self.target_steps = new_steps
+            self._step_sensitivity = new_sens
+            self._lens_profile = new_lens
             if self._prep_screen is not None:
                 self._prep_screen.set_target_steps(new_steps)
             if self._test_screen is not None:
                 self._test_screen.set_target_steps(new_steps)
+            if self._worker is not None:
+                if hasattr(self._worker, "set_step_sensitivity"):
+                    self._worker.set_step_sensitivity(new_sens)
+                if hasattr(self._worker, "set_lens_profile"):
+                    self._worker.set_lens_profile(new_lens)
+
+            self.mute_button.blockSignals(True)
             self.mute_button.setChecked(new_muted)
-            self._on_mute_toggled(new_muted)
+            self.mute_button.blockSignals(False)
+            self.audio_player.set_muted(new_muted)
+            self.mute_button.setText("Audio: Bisu" if new_muted else "Audio: Aktif")
+            self._persist_user_settings()
 
             if (
                 self._prep_screen is not None
@@ -570,9 +633,40 @@ class MainWindow(QMainWindow):
         self.stacked_widget.setCurrentWidget(self.review_screen)
         self._update_nav_state()
 
+    def _persist_user_settings(self) -> None:
+        if self._prep_screen is not None:
+            cam_idx = self._prep_screen.selected_camera_index()
+            rot_deg = self._prep_screen.selected_rotation_deg()
+            unmirror = self._prep_screen.is_mirrored()
+            preview_mirror = self._prep_screen.is_preview_mirrored()
+            sensor_mode = self._prep_screen.selected_sensor_mode()
+            auto_start = self._prep_screen.is_auto_start_enabled()
+        else:
+            cam_idx = self._user_settings.camera_index
+            rot_deg = self._user_settings.rotation_deg
+            unmirror = self._user_settings.unmirror_input
+            preview_mirror = self._preview_mirror
+            sensor_mode = self._user_settings.sensor_mode
+            auto_start = self._user_settings.auto_start_enabled
+
+        self._user_settings = UserSettings(
+            camera_index=int(cam_idx),
+            rotation_deg=int(rot_deg),
+            unmirror_input=bool(unmirror),
+            preview_mirror=bool(preview_mirror),
+            sensor_mode=str(sensor_mode),
+            lens_profile=str(self._lens_profile),
+            auto_start_enabled=bool(auto_start),
+            target_steps=int(self.target_steps),
+            muted=bool(self.audio_player.is_muted),
+            step_sensitivity=str(self._step_sensitivity),
+        )
+        self._settings_store.save(self._user_settings)
+
     def _on_mute_toggled(self, muted: bool) -> None:
         self.audio_player.set_muted(muted)
         self.mute_button.setText("Audio: Bisu" if muted else "Audio: Aktif")
+        self._persist_user_settings()
 
     def _on_participant_saved(self, participant: Participant) -> None:
         self.active_participant = participant
@@ -601,6 +695,13 @@ class MainWindow(QMainWindow):
     def _on_auto_start_mode_changed(self, _enabled: bool) -> None:
         if self._worker is not None:
             self._worker.set_auto_start_enabled(self._effective_auto_start_enabled())
+        self._persist_user_settings()
+
+    def _on_preview_mirror_changed(self, enabled: bool) -> None:
+        self._preview_mirror = bool(enabled)
+        if self._test_screen is not None:
+            self._test_screen.video_canvas.set_preview_mirror(self._preview_mirror)
+        self._persist_user_settings()
 
     def _on_override_toggled(self, checked: bool) -> None:
         if checked and self._prep_screen is not None:
@@ -656,6 +757,9 @@ class MainWindow(QMainWindow):
         mirror: bool,
         sensor_mode: str,
     ) -> None:
+        self._persist_user_settings()
+        if self._camera_probing:
+            return
         worker = self.worker
         if worker is None:
             return
@@ -688,6 +792,7 @@ class MainWindow(QMainWindow):
             self.audio_player.play("selesai")
         elif event == "calibration_failed":
             self.audio_player.stop_all()
+            self.audio_player.play("gagal")
             self._test_locked = False
             prep = self.prep_screen
             prep.reset_precheck()
@@ -713,6 +818,13 @@ class MainWindow(QMainWindow):
             self._worker.disarm_auto_start("Tes dibatalkan")
 
     def _on_save_review(self, examiner_notes: str) -> None:
+        self._on_save_review_with_action(examiner_notes, "history")
+
+    def _on_save_review_with_action(
+        self,
+        examiner_notes: str,
+        action: str = "history",
+    ) -> None:
         if self._pending_summary is None or self._pending_participant is None:
             self.error_banner.show_message("Tidak ada data tes atau peserta aktif untuk disimpan.")
             return
@@ -727,6 +839,16 @@ class MainWindow(QMainWindow):
         if self._worker is not None:
             self._worker.rearm_auto_start()
         self.participant_screen.refresh_session_badge()
+
+        if action == "repeat_participant":
+            self.show_prep()
+            return
+        if action == "new_participant":
+            self.participant_screen.reset_form()
+            self.active_participant = None
+            self.show_participant()
+            return
+
         self.show_history()
         self.history_screen.show_status("Hasil pengukuran berhasil disimpan ke riwayat.")
 
@@ -738,7 +860,10 @@ class MainWindow(QMainWindow):
             self._worker.disarm_auto_start("Hasil tes dibuang")
 
     def _on_worker_error(self, message: str) -> None:
+        was_locked = self._test_locked
         self.audio_player.stop_all()
+        if was_locked:
+            self.audio_player.play("gagal")
         self._test_locked = False
         if self._prep_screen is not None:
             self._prep_screen.reset_precheck()
@@ -760,6 +885,7 @@ class MainWindow(QMainWindow):
         """Probe available cameras on QThreadPool without freezing the GUI event loop."""
         self._camera_probe_token += 1
         token = self._camera_probe_token
+        self._camera_probing = True
         prep = self.prep_screen
         prep.set_camera_probing(True)
 
@@ -776,6 +902,7 @@ class MainWindow(QMainWindow):
                 active_loops=self._active_event_loops,
             )
         finally:
+            self._camera_probing = False
             if self._prep_screen is not None:
                 self._prep_screen.set_camera_probing(False)
 
@@ -802,6 +929,10 @@ class MainWindow(QMainWindow):
         mirror = prep.is_mirrored()
         mode = prep.selected_sensor_mode()
 
+        if hasattr(worker, "set_lens_profile"):
+            worker.set_lens_profile(self._lens_profile)
+        if hasattr(worker, "set_step_sensitivity"):
+            worker.set_step_sensitivity(self._step_sensitivity)
         worker.configure(cam_idx, rot_deg, mirror, mode)
         worker.begin_precheck(
             self.active_participant.height_cm,
@@ -814,7 +945,9 @@ class MainWindow(QMainWindow):
 
     def _stop_worker_if_running(self) -> None:
         if self._worker is not None and self._worker.isRunning():
-            self._worker.stop_worker()
+            stopped = self._worker.stop_worker()
+            if stopped is False and hasattr(self._worker, "setParent"):
+                self._worker.setParent(None)
 
     def _update_nav_state(self) -> None:
         current = self.stacked_widget.currentWidget()
@@ -853,6 +986,8 @@ class MainWindow(QMainWindow):
             self._history_screen.cancel_background_tasks()
         self.audio_player.stop_all()
         if self._worker is not None:
-            self._worker.stop_worker()
+            stopped = self._worker.stop_worker()
+            if stopped is False and hasattr(self._worker, "setParent"):
+                self._worker.setParent(None)
         self._db.close()
         super().closeEvent(event)

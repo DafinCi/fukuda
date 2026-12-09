@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 from app.models.domain import CLINICAL_DISCLAIMER_ID, Participant, TestSummary
 from app.ui.styles import (
     clinical_flag_variant,
+    format_clinical_angle_deg,
     format_completion_status_id,
     format_sensor_mode_id,
     set_status_variant,
@@ -27,6 +29,7 @@ class ReviewScreen(QWidget):
     """Display locked TestSummary metrics, chart, disclaimer, and Save/Discard controls."""
 
     save_requested = Signal(str)
+    save_with_action_requested = Signal(str, str)
     discard_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -37,25 +40,28 @@ class ReviewScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 10, 16, 10)
+        root.setSpacing(6)
 
         top_row = QHBoxLayout()
         title = QLabel("4. Review Hasil Pengukuran FST")
         title.setObjectName("ScreenTitle")
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.participant_summary_label = QLabel("Belum ada ringkasan tes")
         self.participant_summary_label.setObjectName("MutedLabel")
+        self.participant_summary_label.setWordWrap(True)
+        self.participant_summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.clinical_flag_pill = QLabel("-")
         self.clinical_flag_pill.setProperty("pill", True)
-        self.clinical_flag_pill.setMinimumWidth(190)
+        self.clinical_flag_pill.setMinimumWidth(165)
         self.clinical_flag_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.clinical_flag_pill.setSizePolicy(
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,
         )
         set_status_variant(self.clinical_flag_pill, "neutral")
-        top_row.addWidget(title)
-        top_row.addSpacing(12)
+        top_row.addWidget(title, stretch=1)
+        top_row.addSpacing(8)
         top_row.addWidget(self.participant_summary_label, stretch=1)
         top_row.addWidget(self.clinical_flag_pill)
         root.addLayout(top_row)
@@ -63,11 +69,12 @@ class ReviewScreen(QWidget):
         self.disclaimer_label = QLabel(CLINICAL_DISCLAIMER_ID)
         self.disclaimer_label.setObjectName("DisclaimerBanner")
         self.disclaimer_label.setWordWrap(True)
+        self.disclaimer_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root.addWidget(self.disclaimer_label)
 
         # Summary metric cards grid
         cards_grid = QGridLayout()
-        cards_grid.setSpacing(10)
+        cards_grid.setSpacing(6)
         _, self.steps_value_label = self._make_metric_card(cards_grid, 0, 0, "Langkah & Status")
         _, self.duration_value_label = self._make_metric_card(cards_grid, 0, 1, "Durasi & Kadensi")
         _, self.yaw_value_label = self._make_metric_card(cards_grid, 0, 2, "Yaw Akhir & Puncak")
@@ -90,35 +97,44 @@ class ReviewScreen(QWidget):
 
         # Chart + examiner notes row
         lower = QHBoxLayout()
-        lower.setSpacing(14)
+        lower.setSpacing(10)
 
         self.metrics_chart = MetricsChart()
         lower.addWidget(self.metrics_chart, stretch=3)
 
         notes_card = QFrame()
         notes_card.setObjectName("Card")
-        notes_card.setMinimumWidth(290)
+        notes_card.setMinimumWidth(260)
         notes_card.setMaximumWidth(380)
         notes_layout = QVBoxLayout(notes_card)
-        notes_layout.setContentsMargins(14, 14, 14, 14)
-        notes_layout.setSpacing(10)
+        notes_layout.setContentsMargins(10, 10, 10, 10)
+        notes_layout.setSpacing(6)
 
         notes_title = QLabel("Catatan Pemeriksa")
         notes_title.setObjectName("SectionTitle")
         self.notes_input = QPlainTextEdit()
+        self.notes_input.setMinimumHeight(40)
         self.notes_input.setPlaceholderText(
             "Tambahkan catatan pemeriksaan opsional (mis. pusing, posisi lengan, kondisi ruang)..."
         )
-        self.save_button = QPushButton("Simpan Hasil")
-        self.save_button.setProperty("role", "primary")
-        self.save_button.setMinimumHeight(40)
+        self.save_new_button = QPushButton("Simpan & Peserta Baru")
+        self.save_new_button.setProperty("role", "primary")
+        self.save_new_button.setMinimumHeight(34)
+
+        self.save_repeat_button = QPushButton("Simpan & Ulangi Peserta Ini")
+        self.save_repeat_button.setMinimumHeight(32)
+
+        self.save_button = QPushButton("Simpan & Lihat Riwayat")
+        self.save_button.setMinimumHeight(32)
 
         self.discard_button = QPushButton("Buang & Ulangi Tes")
         self.discard_button.setProperty("role", "danger")
-        self.discard_button.setMinimumHeight(38)
+        self.discard_button.setMinimumHeight(32)
 
         notes_layout.addWidget(notes_title)
         notes_layout.addWidget(self.notes_input, stretch=1)
+        notes_layout.addWidget(self.save_new_button)
+        notes_layout.addWidget(self.save_repeat_button)
         notes_layout.addWidget(self.save_button)
         notes_layout.addWidget(self.discard_button)
 
@@ -134,29 +150,55 @@ class ReviewScreen(QWidget):
     ) -> tuple[QLabel, QLabel]:
         card = QFrame()
         card.setObjectName("MetricCard")
-        card.setMinimumHeight(74)
+        card.setMinimumWidth(140)
+        card.setMinimumHeight(54)
         card.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed,
         )
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(2)
         title = QLabel(title_text)
         title.setObjectName("MutedLabel")
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         value = QLabel("-")
         value.setWordWrap(True)
-        value.setStyleSheet("font-size: 12pt; font-weight: 700; background-color: transparent;")
+        value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        value.setStyleSheet("font-size: 11pt; font-weight: 700; background-color: transparent;")
         layout.addWidget(title)
         layout.addWidget(value)
         grid.addWidget(card, row, col)
         return title, value
 
     def _connect_signals(self) -> None:
-        self.save_button.clicked.connect(
-            lambda: self.save_requested.emit(self.notes_input.toPlainText().strip())
+        self.save_new_button.clicked.connect(
+            lambda: self._emit_save("new_participant", emit_legacy=False)
         )
-        self.discard_button.clicked.connect(self.discard_requested.emit)
+        self.save_repeat_button.clicked.connect(
+            lambda: self._emit_save("repeat_participant", emit_legacy=False)
+        )
+        self.save_button.clicked.connect(
+            lambda: self._emit_save("history", emit_legacy=True)
+        )
+        self.discard_button.clicked.connect(self._on_discard_clicked)
+
+    def _emit_save(self, action: str, *, emit_legacy: bool) -> None:
+        notes = self.notes_input.toPlainText().strip()
+        if emit_legacy:
+            self.save_requested.emit(notes)
+        self.save_with_action_requested.emit(notes, action)
+
+    def _on_discard_clicked(self) -> None:
+        ans = QMessageBox.question(
+            self,
+            "Buang Hasil Tes?",
+            "Hasil pengukuran ini belum disimpan dan akan hilang. Yakin ingin membuang dan mengulangi tes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.discard_requested.emit()
 
     def set_review_data(
         self,
@@ -170,8 +212,14 @@ class ReviewScreen(QWidget):
             self.notes_input.clear()
 
             if participant is not None:
+                extra_parts = [f"Tinggi {participant.height_cm:g} cm"]
+                if participant.age is not None:
+                    extra_parts.append(f"Usia {participant.age} thn")
+                if participant.gender:
+                    extra_parts.append(f"JK {participant.gender}")
                 self.participant_summary_label.setText(
-                    f"Peserta: {participant.full_name} ({participant.nim}) — Tinggi {participant.height_cm:g} cm"
+                    f"Peserta: {participant.full_name} ({participant.nim}) — "
+                    + " · ".join(extra_parts)
                 )
             else:
                 self.participant_summary_label.setText("Ringkasan Sesi Pengukuran")
@@ -190,7 +238,7 @@ class ReviewScreen(QWidget):
                 f"{summary.duration_s:.1f} dtk\n{summary.cadence_spm:.1f} langkah/mnt"
             )
             self.yaw_value_label.setText(
-                f"{summary.final_yaw_deg:+.1f}° ({summary.rotation_direction})\n"
+                f"{format_clinical_angle_deg(summary.final_yaw_deg)} ({summary.rotation_direction})\n"
                 f"Maks |Yaw|: {summary.max_abs_yaw_deg:.1f}°"
             )
             self.tilt_value_label.setText(

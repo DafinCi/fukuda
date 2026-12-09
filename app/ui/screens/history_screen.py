@@ -37,6 +37,7 @@ from app.data.exporter import export_sessions_csv, export_sessions_xlsx
 from app.models.domain import CLINICAL_DISCLAIMER_ID, TestSessionRecord, TimeseriesPoint
 from app.ui.styles import (
     clinical_flag_variant,
+    format_clinical_angle_deg,
     format_completion_status_id,
     format_sensor_mode_id,
     set_status_variant,
@@ -148,7 +149,7 @@ class SessionsTableModel(QAbstractTableModel):
             if col == 3:
                 return f"{summary.step_count} / {summary.target_steps}"
             if col == 4:
-                return f"{summary.final_yaw_deg:+.1f}°"
+                return format_clinical_angle_deg(summary.final_yaw_deg)
             if col == 5:
                 return summary.rotation_direction
             if col == 6:
@@ -247,8 +248,8 @@ class HistoryScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 10, 16, 10)
+        root.setSpacing(8)
 
         title = QLabel("5. Riwayat Pengukuran & Ekspor Data")
         title.setObjectName("ScreenTitle")
@@ -256,12 +257,12 @@ class HistoryScreen(QWidget):
 
         # Filter & Export toolbar
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
+        toolbar.setSpacing(6)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Cari NIM atau Nama peserta...")
         self.date_filter_input = QLineEdit()
         self.date_filter_input.setPlaceholderText("Filter tanggal (YYYY-MM-DD, mis. 2026-12-04)")
-        self.date_filter_input.setMaximumWidth(250)
+        self.date_filter_input.setMaximumWidth(210)
         self.refresh_button = QPushButton("Segarkan")
         self.export_csv_button = QPushButton("Export CSV")
         self.export_xlsx_button = QPushButton("Export Excel (.xlsx)")
@@ -289,6 +290,7 @@ class HistoryScreen(QWidget):
         table_layout.setContentsMargins(10, 10, 10, 10)
 
         self.table = _SessionsTableView()
+        self.table.setMinimumWidth(260)
         self.table.setModel(self._proxy_model)
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -302,13 +304,13 @@ class HistoryScreen(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for col_idx, width in (
-            (0, 138),
-            (1, 92),
-            (3, 76),
-            (4, 78),
-            (5, 64),
-            (6, 128),
-            (7, 108),
+            (0, 118),
+            (1, 74),
+            (3, 62),
+            (4, 68),
+            (5, 52),
+            (6, 86),
+            (7, 66),
         ):
             self.table.setColumnWidth(col_idx, width)
 
@@ -318,17 +320,17 @@ class HistoryScreen(QWidget):
         # Right: selected session details + chart + delete
         detail_card = QFrame()
         detail_card.setObjectName("Card")
-        detail_card.setMinimumWidth(360)
+        detail_card.setMinimumWidth(300)
         detail_layout = QVBoxLayout(detail_card)
-        detail_layout.setContentsMargins(14, 14, 14, 14)
-        detail_layout.setSpacing(10)
+        detail_layout.setContentsMargins(10, 10, 10, 10)
+        detail_layout.setSpacing(6)
 
         detail_header = QHBoxLayout()
         detail_title = QLabel("Detail Sesi Terpilih")
         detail_title.setObjectName("SectionTitle")
         self.detail_flag_pill = QLabel("-")
         self.detail_flag_pill.setProperty("pill", True)
-        self.detail_flag_pill.setMinimumWidth(190)
+        self.detail_flag_pill.setMinimumWidth(165)
         self.detail_flag_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail_flag_pill.setSizePolicy(
             QSizePolicy.Policy.Fixed,
@@ -344,7 +346,8 @@ class HistoryScreen(QWidget):
         detail_scroll = QScrollArea()
         detail_scroll.setWidgetResizable(True)
         detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        detail_scroll.setFixedHeight(148)
+        detail_scroll.setMinimumHeight(80)
+        detail_scroll.setMaximumHeight(132)
         self.detail_summary_label = QLabel(
             "Pilih satu sesi pada tabel untuk melihat detail dan grafik."
         )
@@ -357,6 +360,7 @@ class HistoryScreen(QWidget):
         detail_layout.addWidget(detail_scroll)
 
         self.detail_chart = MetricsChart()
+        self.detail_chart.setMinimumSize(280, 135)
         detail_layout.addWidget(self.detail_chart, stretch=1)
 
         self.detail_disclaimer_label = QLabel(CLINICAL_DISCLAIMER_ID)
@@ -404,7 +408,18 @@ class HistoryScreen(QWidget):
             self.search_input.text(),
             self.date_filter_input.text(),
         )
-        if self._proxy_model.rowCount() > 0:
+        has_filter = bool(
+            self.search_input.text().strip() or self.date_filter_input.text().strip()
+        )
+        visible_count = self._proxy_model.rowCount()
+        if has_filter:
+            self.export_csv_button.setText(f"Export CSV ({visible_count} Sesi)")
+            self.export_xlsx_button.setText(f"Export Excel ({visible_count} Sesi)")
+        else:
+            self.export_csv_button.setText("Export CSV")
+            self.export_xlsx_button.setText("Export Excel (.xlsx)")
+
+        if visible_count > 0:
             if force_select or self.selected_session() is None:
                 self.table.selectRow(0)
             else:
@@ -471,12 +486,21 @@ class HistoryScreen(QWidget):
             self.detail_flag_pill.setText(f"Referensi: {s.clinical_flag}")
             set_status_variant(self.detail_flag_pill, clinical_flag_variant(s.clinical_flag))
 
+            participant_parts = [
+                f"Peserta: {rec.participant_name} ({rec.participant_nim})",
+                f"Tinggi: {rec.participant_height_cm:g} cm",
+            ]
+            if rec.participant_age is not None:
+                participant_parts.append(f"Usia: {rec.participant_age} thn")
+            if rec.participant_gender:
+                participant_parts.append(f"JK: {rec.participant_gender}")
+
             lines = [
-                f"Peserta: {rec.participant_name} ({rec.participant_nim}) | Tinggi: {rec.participant_height_cm:g} cm",
+                " | ".join(participant_parts),
                 f"Waktu Tes: {rec.tested_at.replace('T', ' ')} | Mode: {format_sensor_mode_id(s.sensor_mode)}",
                 f"Langkah: {s.step_count} / {s.target_steps} ({format_completion_status_id(s.completion_status)}) | "
                 f"Durasi: {s.duration_s:.1f} dtk | Kadensi: {s.cadence_spm:.1f} /mnt",
-                f"Yaw Akhir: {s.final_yaw_deg:+.1f}° ({s.rotation_direction}) | Maks |Yaw|: {s.max_abs_yaw_deg:.1f}°",
+                f"Yaw Akhir: {format_clinical_angle_deg(s.final_yaw_deg)} ({s.rotation_direction}) | Maks |Yaw|: {s.max_abs_yaw_deg:.1f}°",
                 f"Tilt Rata-rata: {s.mean_tilt_deg:+.1f}° | Abs: {s.mean_abs_tilt_deg:.1f}° | Puncak: {s.max_abs_tilt_deg:.1f}°",
                 f"Sway: Rentang {s.sway_range_cm:.1f} cm | RMS {s.sway_rms_cm:.1f} cm",
                 f"Estimasi Geser Samping: {s.est_lateral_shift_cm:+.1f} cm | Estimasi Geser Maju: {s.est_forward_shift_cm:+.1f} cm",

@@ -87,6 +87,8 @@ class _FakeVisionWorker(QObject):
         self.disarm_calls: list[str] = []
         self.rearm_calls = 0
         self.auto_start_reset_calls = 0
+        self.lens_profile = "auto"
+        self.step_sensitivity = "standard"
 
     def isRunning(self) -> bool:
         return self.running
@@ -101,7 +103,10 @@ class _FakeVisionWorker(QObject):
         rotation_deg: int,
         mirror: bool,
         sensor_mode: str,
+        lens_profile: str | None = None,
     ) -> None:
+        if lens_profile is not None:
+            self.lens_profile = lens_profile
         self.configured_calls.append((camera_index, rotation_deg, mirror, sensor_mode))
 
     def begin_precheck(
@@ -109,8 +114,20 @@ class _FakeVisionWorker(QObject):
         height_cm: float,
         sensor_mode: str,
         target_steps: int | None = None,
+        step_sensitivity: str | None = None,
+        lens_profile: str | None = None,
     ) -> None:
+        if step_sensitivity is not None:
+            self.step_sensitivity = step_sensitivity
+        if lens_profile is not None:
+            self.lens_profile = lens_profile
         self.precheck_calls.append((height_cm, sensor_mode, target_steps))
+
+    def set_lens_profile(self, lens_profile: str) -> None:
+        self.lens_profile = lens_profile
+
+    def set_step_sensitivity(self, sensitivity: str) -> None:
+        self.step_sensitivity = sensitivity
 
     def start_calibration(self) -> None:
         self.calibration_calls += 1
@@ -121,9 +138,10 @@ class _FakeVisionWorker(QObject):
     def cancel_test(self) -> None:
         self.cancel_calls += 1
 
-    def stop_worker(self, timeout_ms: int = 3000) -> None:
+    def stop_worker(self, timeout_ms: int = 3000) -> bool:
         self.stop_calls += 1
         self.running = False
+        return True
 
     def set_auto_start_enabled(self, enabled: bool) -> None:
         self.auto_start_enabled_calls.append(bool(enabled))
@@ -258,8 +276,8 @@ def test_prep_screen_hides_imu_and_handles_camera_settings_and_override(qtbot, t
     prep = win.prep_screen
     assert win.stacked_widget.currentWidget() is prep
     assert prep.imu_radio.isHidden() is True
-    assert "3,5–4,0 m" in prep.guidance_label.text()
-    assert "2,5–3,0 m" in prep.guidance_label.text()
+    assert "3,0–3,8 m" in prep.guidance_label.text()
+    assert "2,0–2,7 m" in prep.guidance_label.text()
     assert prep.camera_combo.count() == 2
     assert prep.start_calibration_button.isEnabled() is False
 
@@ -442,6 +460,7 @@ def test_mainwindow_audio_cues_settings_target_steps_and_error_handling(
     assert "Estimasi" in win.review_screen.forward_shift_title.text()
 
     # Cancel test button returns to PrepScreen and resets worker
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
     win.review_screen.discard_button.click()
     assert win.stacked_widget.currentWidget() is win.prep_screen
     win.prep_screen.start_calibration_button.click()
@@ -474,6 +493,7 @@ def test_review_discard_vs_save_and_history_export(
     assert win.participant_screen.validate_and_save() is True
 
     # Enter review and discard -> DB remains empty
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
     win.show_review(_dummy_summary())
     win.review_screen.discard_button.click()
     assert len(SessionRepository(db).list_sessions()) == 0
@@ -998,7 +1018,7 @@ def test_auto_start_respects_mode_darurat_and_ignores_stale_or_out_of_context_tr
 
 
 def test_auto_start_disarms_on_fail_cancel_discard_and_rearms_via_button_or_save(
-    qtbot, tmp_path: Path
+    qtbot, tmp_path: Path, monkeypatch
 ):
     cfg = load_config(base_dir=tmp_path)
     db = Database(cfg.db_path)
@@ -1057,6 +1077,7 @@ def test_auto_start_disarms_on_fail_cancel_discard_and_rearms_via_button_or_save
     assert len(worker.disarm_calls) == disarm_before + 1
 
     # Discard from Review -> returns to PrepScreen and disarms auto-start
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
     win.show_review(_dummy_summary())
     disarm_before_discard = len(worker.disarm_calls)
     win.review_screen.discard_button.click()
@@ -1623,6 +1644,306 @@ def test_prep_screen_flip_mirror_button_stays_fixed_when_precheck_messages_chang
     assert prep.aruco_mirror_banner.y() == banner_y1
     assert prep.flip_mirror_button.y() == btn_y1
     assert prep.precheck_messages_label.y() > btn_y1
+    win.close()
+
+
+def test_1366x768_125dpi_layout_keeps_start_calibration_visible_and_fits_viewport(
+    qtbot, tmp_path: Path
+):
+    from PySide6.QtWidgets import QApplication
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    win = MainWindow(cfg, db, start_camera=False)
+    qtbot.addWidget(win)
+    win.resize(1092, 560)
+    win.show()
+    qtbot.waitExposed(win)
+
+    # Instantiate all 5 screens to verify combined QStackedWidget minimumSizeHint fits 1092x560
+    win.participant_screen.nim_input.setText("220111")
+    win.participant_screen.name_input.setText("Nadia")
+    win.participant_screen.height_input.setText("165")
+    assert win.participant_screen.validate_and_save() is True
+    win.show_prep()
+    _ = win.test_screen
+    win.show_review(_dummy_summary())
+    win.show_history()
+    win.show_prep()
+    QApplication.processEvents()
+
+    hint = win.minimumSizeHint()
+    assert hint.width() <= 920
+    assert hint.height() <= 540
+    assert win.minimumWidth() <= 920
+    assert win.minimumHeight() <= 540
+
+    prep = win.prep_screen
+    assert not prep._ctrl_scroll.isAncestorOf(prep.start_calibration_button)
+    top_left = prep.start_calibration_button.mapTo(prep, prep.start_calibration_button.rect().topLeft())
+    bottom_right = prep.start_calibration_button.mapTo(prep, prep.start_calibration_button.rect().bottomRight())
+    assert prep.rect().contains(top_left)
+    assert prep.rect().contains(bottom_right)
+
+    hs = win.history_screen
+    fixed_col_sum = sum(hs.table.columnWidth(c) for c in (0, 1, 3, 4, 5, 6, 7))
+    assert fixed_col_sum <= 530
+    win.close()
+
+
+def test_visual_preview_mirror_does_not_toggle_worker_cv_mirror_and_settings_persist(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220112")
+    win.participant_screen.name_input.setText("Lia")
+    win.participant_screen.height_input.setText("160")
+    win.participant_screen.continue_button.click()
+
+    prep = win.prep_screen
+    worker = workers[0]
+    prep.preview_mirror_checkbox.setChecked(True)
+    assert prep.video_canvas.preview_mirror is True
+    assert win.test_screen.video_canvas.preview_mirror is True
+    assert worker.configured_calls[-1][2] is False  # CV mirror NOT toggled!
+
+    def _fake_exec(dlg_self: SettingsDialog) -> int:
+        dlg_self.target_steps_spin.setValue(40)
+        dlg_self.mute_checkbox.setChecked(True)
+        dlg_self.step_sensitivity_combo.setCurrentIndex(
+            dlg_self.step_sensitivity_combo.findData("low_lift")
+        )
+        dlg_self.lens_profile_combo.setCurrentIndex(
+            dlg_self.lens_profile_combo.findData("phone")
+        )
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(SettingsDialog, "exec", _fake_exec)
+    win.open_settings_dialog()
+    assert worker.step_sensitivity == "low_lift"
+    assert worker.lens_profile == "phone"
+    win.close()
+
+    # Reopening MainWindow restores all persisted preferences from data/settings.json
+    workers2: list[_FakeVisionWorker] = []
+    win2 = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers2.append(_FakeVisionWorker(c)) or workers2[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win2)
+    assert win2.target_steps == 40
+    assert win2.audio_player.is_muted is True
+    assert win2.prep_screen.preview_mirror_checkbox.isChecked() is True
+    assert win2.prep_screen.video_canvas.preview_mirror is True
+    win2.close()
+
+
+def test_camera_probing_guard_blocks_premature_worker_start_when_controls_change(
+    qtbot, tmp_path: Path
+):
+    from PySide6.QtCore import QTimer
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+    probe_events: list[int] = []
+
+    def _slow_lister():
+        import time
+
+        time.sleep(0.15)
+        return [SimpleNamespace(index=0, name="Cam 0")]
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=_slow_lister,
+    )
+    qtbot.addWidget(win)
+    win.participant_screen.nim_input.setText("220113")
+    win.participant_screen.name_input.setText("Bima")
+    win.participant_screen.height_input.setText("172")
+
+    # Toggle controls mid-probe -> MUST NOT call worker.start() while probing is active!
+    def _mid_probe_toggle():
+        assert win._camera_probing is True
+        win.prep_screen.aruco_radio.setChecked(True)
+        win.prep_screen.rotation_combo.setCurrentIndex(1)
+        probe_events.append(workers[0].started_count)
+
+    QTimer.singleShot(40, _mid_probe_toggle)
+    win.participant_screen.continue_button.click()
+
+    assert probe_events == [0]
+    assert workers[0].started_count == 1
+    win.close()
+
+
+def test_ready_countdown_overlay_error_audio_confirmations_and_three_review_save_flows(
+    qtbot, tmp_path: Path, monkeypatch
+):
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    workers: list[_FakeVisionWorker] = []
+
+    win = MainWindow(
+        cfg,
+        db,
+        start_camera=True,
+        worker_factory=lambda c: workers.append(_FakeVisionWorker(c)) or workers[-1],
+        camera_lister=lambda: [],
+    )
+    qtbot.addWidget(win)
+
+    played_cues: list[str] = []
+    monkeypatch.setattr(win.audio_player, "play", lambda cue: played_cues.append(cue) or True)
+
+    win.participant_screen.nim_input.setText("220114")
+    win.participant_screen.name_input.setText("Tia")
+    win.participant_screen.age_input.setText("22")
+    win.participant_screen.gender_combo.setCurrentIndex(
+        win.participant_screen.gender_combo.findData("P")
+    )
+    win.participant_screen.height_input.setText("162")
+    win.participant_screen.continue_button.click()
+
+    worker = workers[0]
+    prep = win.prep_screen
+    prep.aruco_radio.setChecked(True)
+    worker.precheck_updated.emit(
+        PrecheckStatus(
+            full_body_visible=True,
+            centered=True,
+            scale_ok=True,
+            lighting_ok=True,
+            aruco_visible=False,
+            ready=False,
+            messages=("Kartu miring",),
+            aruco_issue="rotated",
+            aruco_detected_id=0,
+        )
+    )
+    assert "Miring" in prep.aruco_status_pill.text()
+
+    prep.override_checkbox.setChecked(True)
+    prep.start_calibration_button.click()
+    assert "Mata tetap terbuka" in win.test_screen.countdown_overlay.text()
+
+    # READY_COUNTDOWN shows TUTUP MATA and disables manual_stop
+    worker.live_metrics_updated.emit(
+        LiveMetrics(
+            state="READY_COUNTDOWN",
+            step_count=0,
+            target_steps=50,
+            elapsed_s=0.0,
+            calibration_remaining_s=5.2,
+            yaw_deg=0.0,
+            tilt_deg=0.0,
+            sway_cm=0.0,
+            rotation_direction="Netral",
+            fallback_active=False,
+            quality_warnings=(),
+        )
+    )
+    assert "TUTUP MATA" in win.test_screen.countdown_overlay.text()
+    assert win.test_screen.manual_stop_button.isEnabled() is False
+
+    # calibration_failed and worker error during locked test both play "gagal"
+    worker.session_event.emit("calibration_failed")
+    assert played_cues[-1] == "gagal"
+
+    prep.start_calibration_button.click()
+    worker.error_occurred.emit("Kamera putus")
+    assert played_cues[-1] == "gagal"
+
+    # Cancel during RUNNING prompts confirmation: No keeps RUNNING, Yes cancels
+    prep.start_calibration_button.click()
+    worker.live_metrics_updated.emit(
+        LiveMetrics(
+            state="RUNNING",
+            step_count=10,
+            target_steps=50,
+            elapsed_s=8.0,
+            calibration_remaining_s=0.0,
+            yaw_deg=-4.96,
+            tilt_deg=0.0,
+            sway_cm=0.0,
+            rotation_direction="Netral",
+            fallback_active=False,
+            quality_warnings=(),
+        )
+    )
+    assert "-4.96°" in win.test_screen.yaw_value_label.text()
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.No)
+    cancels_before = worker.cancel_calls
+    win.test_screen.cancel_button.click()
+    assert worker.cancel_calls == cancels_before
+    assert win.stacked_widget.currentWidget() is win.test_screen
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
+    win.test_screen.cancel_button.click()
+    assert worker.cancel_calls == cancels_before + 1
+
+    # Review: boundary angle +29.96°, age/gender shown, discard No aborts
+    boundary_summary = _dummy_summary(
+        target_steps=50,
+        step_count=50,
+        completion_status="completed",
+        clinical_flag="Normal",
+        final_yaw_deg=29.96,
+        rotation_direction="Kanan",
+    )
+    win.show_review(boundary_summary)
+    assert "+29.96°" in win.review_screen.yaw_value_label.text()
+    assert "22" in win.review_screen.participant_summary_label.text()
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.No)
+    win.review_screen.discard_button.click()
+    assert win.stacked_widget.currentWidget() is win.review_screen
+
+    # Save action 1: Simpan & Ulangi Peserta Ini -> keeps participant, goes to PrepScreen
+    win.review_screen.save_repeat_button.click()
+    assert win.stacked_widget.currentWidget() is win.prep_screen
+    assert win.active_participant is not None and win.active_participant.nim == "220114"
+
+    # Save action 2: Simpan & Peserta Baru -> resets ParticipantScreen, goes to Screen 1
+    win.show_review(boundary_summary)
+    win.review_screen.save_new_button.click()
+    assert win.stacked_widget.currentWidget() is win.participant_screen
+    assert win.participant_screen.nim_input.text() == ""
+    assert win.active_participant is None
+
+    # Save action 3: Simpan & Lihat Riwayat -> saves 3rd row & opens HistoryScreen with dynamic export count
+    win.participant_screen.nim_input.setText("220114")
+    assert win.participant_screen.lookup_nim() is True
+    win.show_review(boundary_summary)
+    win.review_screen.save_button.click()
+    assert win.stacked_widget.currentWidget() is win.history_screen
+    assert len(SessionRepository(db).list_sessions()) == 3
+    assert "22" in win.history_screen.detail_summary_label.text()
+    win.history_screen.search_input.setText("220114")
+    assert "3 Sesi" in win.history_screen.export_xlsx_button.text()
     win.close()
 
 

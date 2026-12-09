@@ -16,7 +16,7 @@ class MetricsChart(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._points: tuple[TimeseriesPoint, ...] = ()
-        self.setMinimumSize(360, 230)
+        self.setMinimumSize(300, 145)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,

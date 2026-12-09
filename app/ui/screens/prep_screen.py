@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.config import AppConfig
-from app.models.domain import AutoStartStatus, Participant, PrecheckStatus
+from app.models.domain import AutoStartStatus, Participant, PrecheckStatus, UserSettings
 from app.ui.styles import set_status_variant
 from app.ui.widgets.video_canvas import VideoCanvas
 
@@ -31,6 +31,7 @@ class PrepScreen(QWidget):
     """Pre-test camera framing, rotation/mirror controls, and readiness check screen."""
 
     camera_config_changed = Signal(int, int, bool, str)
+    preview_mirror_changed = Signal(bool)
     refresh_cameras_requested = Signal()
     start_calibration_requested = Signal()
     auto_start_mode_changed = Signal(bool)
@@ -45,6 +46,8 @@ class PrepScreen(QWidget):
         self._precheck_ready = False
         self._mirror_warning_latched = False
         self._mirror_warning_message = ""
+        self._preferred_camera_index = 0
+        self._cameras_populated = False
 
         self._build_ui()
         self._connect_signals()
@@ -52,26 +55,27 @@ class PrepScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 10, 16, 10)
+        root.setSpacing(8)
 
         top_row = QHBoxLayout()
         title = QLabel("2. Persiapan Kamera & Pemeriksaan Posisi")
         title.setObjectName("ScreenTitle")
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.participant_banner = QLabel("Peserta belum dipilih")
         self.participant_banner.setProperty("pill", True)
         set_status_variant(self.participant_banner, "neutral")
-        top_row.addWidget(title)
-        top_row.addStretch(1)
+        top_row.addWidget(title, stretch=1)
         top_row.addWidget(self.participant_banner)
         root.addLayout(top_row)
 
         self.guidance_label = QLabel(
-            "Panduan Jarak Kamera: Webcam laptop: 3,5–4,0 m | iPhone portrait: 2,5–3,0 m "
-            "(Tinggi kamera ±100–120 cm, seluruh tubuh dari bahu hingga pergelangan kaki terlihat)."
+            "Panduan Jarak Kamera: Webcam laptop (16:9): 3,0–3,8 m | Kamera HP portrait (9:16): 2,0–2,7 m "
+            "(Tinggi kamera ±90–105 cm, seluruh tubuh dari kepala hingga mata kaki terlihat; kartu ArUco di pinggang/perut atas)."
         )
         self.guidance_label.setObjectName("GuidanceBanner")
         self.guidance_label.setWordWrap(True)
+        self.guidance_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root.addWidget(self.guidance_label)
 
         body = QHBoxLayout()
@@ -107,19 +111,27 @@ class PrepScreen(QWidget):
         )
         body.addWidget(video_card, stretch=3)
 
-        # Right: scrollable controls + readiness lights
+        # Right: scrollable controls + readiness lights + sticky action buttons
+        right_panel = QWidget()
+        right_panel.setMinimumWidth(320)
+        right_panel.setMaximumWidth(440)
+        right_col = QVBoxLayout(right_panel)
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(8)
+
         ctrl_scroll = QScrollArea()
         ctrl_scroll.setWidgetResizable(True)
         ctrl_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        ctrl_scroll.setMinimumWidth(350)
+        ctrl_scroll.setMinimumWidth(320)
         ctrl_scroll.setMaximumWidth(440)
+        ctrl_scroll.setMinimumHeight(180)
         self._ctrl_scroll = ctrl_scroll
 
         ctrl_card = QFrame()
         ctrl_card.setObjectName("Card")
         ctrl_layout = QVBoxLayout(ctrl_card)
-        ctrl_layout.setContentsMargins(16, 14, 16, 14)
-        ctrl_layout.setSpacing(12)
+        ctrl_layout.setContentsMargins(14, 10, 14, 10)
+        ctrl_layout.setSpacing(10)
 
         cam_title = QLabel("Pengaturan Kamera & Sensor")
         cam_title.setObjectName("SectionTitle")
@@ -137,7 +149,9 @@ class PrepScreen(QWidget):
         for deg in (0, 90, 180, 270):
             self.rotation_combo.addItem(f"{deg}°", deg)
 
-        self.mirror_checkbox = QCheckBox("Cerminkan Horizontal (Mirror / Flip)")
+        self.mirror_checkbox = QCheckBox(
+            "Koreksi Input Kamera Depan Terbalik (Un-Mirror Sensor)"
+        )
         self.mirror_checkbox.setToolTip(
             "Centang jika feed kamera depan/DroidCam terbalik seperti cermin (mirror), "
             "agar kartu ArUco terbaca dan arah Kiri/Kanan tetap akurat."
@@ -149,14 +163,22 @@ class PrepScreen(QWidget):
         self.mirror_hint_label.setObjectName("MutedLabel")
         self.mirror_hint_label.setWordWrap(True)
 
+        self.preview_mirror_checkbox = QCheckBox(
+            "Tampilan Layar Seperti Cermin (Hanya Visual)"
+        )
+        self.preview_mirror_checkbox.setToolTip(
+            "Membalik tampilan video di layar saja seperti cermin tanpa mengubah perhitungan sudut/ArUco."
+        )
+
         cam_form = QFormLayout()
         cam_form.setHorizontalSpacing(10)
-        cam_form.setVerticalSpacing(8)
+        cam_form.setVerticalSpacing(6)
         cam_form.addRow("Perangkat:", cam_row)
         cam_form.addRow("Rotasi:", self.rotation_combo)
         ctrl_layout.addLayout(cam_form)
         ctrl_layout.addWidget(self.mirror_checkbox)
         ctrl_layout.addWidget(self.mirror_hint_label)
+        ctrl_layout.addWidget(self.preview_mirror_checkbox)
 
         sensor_title = QLabel("Mode Pelacakan Orientasi")
         sensor_title.setObjectName("SectionTitle")
@@ -247,19 +269,21 @@ class PrepScreen(QWidget):
         ctrl_layout.addWidget(self.rearm_auto_button)
 
         ctrl_layout.addStretch(1)
+        ctrl_scroll.setWidget(ctrl_card)
+        right_col.addWidget(ctrl_scroll, stretch=1)
 
         action_row = QHBoxLayout()
         action_row.setSpacing(8)
         self.back_button = QPushButton("Kembali")
         self.start_calibration_button = QPushButton("Mulai Kalibrasi")
         self.start_calibration_button.setProperty("role", "primary")
+        self.start_calibration_button.setMinimumHeight(36)
         self.start_calibration_button.setEnabled(False)
         action_row.addWidget(self.back_button)
         action_row.addWidget(self.start_calibration_button, stretch=1)
-        ctrl_layout.addLayout(action_row)
+        right_col.addLayout(action_row)
 
-        ctrl_scroll.setWidget(ctrl_card)
-        body.addWidget(ctrl_scroll, stretch=2)
+        body.addWidget(right_panel, stretch=2)
         root.addLayout(body, stretch=1)
 
     def _make_pill(self, text: str) -> QLabel:
@@ -277,6 +301,7 @@ class PrepScreen(QWidget):
         self.camera_combo.currentIndexChanged.connect(self._emit_camera_config)
         self.rotation_combo.currentIndexChanged.connect(self._emit_camera_config)
         self.mirror_checkbox.toggled.connect(self._emit_camera_config)
+        self.preview_mirror_checkbox.toggled.connect(self._on_preview_mirror_toggled)
         self.pose_radio.toggled.connect(self._on_sensor_mode_toggled)
         self.aruco_radio.toggled.connect(self._on_sensor_mode_toggled)
         self.refresh_cameras_button.clicked.connect(self._on_refresh_cameras_clicked)
@@ -308,8 +333,13 @@ class PrepScreen(QWidget):
         self._update_aruco_pill_visibility(None)
         self._emit_camera_config()
 
+    def _on_preview_mirror_toggled(self, checked: bool) -> None:
+        self.video_canvas.set_preview_mirror(bool(checked))
+        self.preview_mirror_changed.emit(bool(checked))
+
     def _emit_camera_config(self, *_args: object) -> None:
         self._clear_mirror_warning()
+        self._preferred_camera_index = self.selected_camera_index()
         self.camera_config_changed.emit(
             self.selected_camera_index(),
             self.selected_rotation_deg(),
@@ -350,6 +380,9 @@ class PrepScreen(QWidget):
     def set_cameras(self, devices: Sequence[Any]) -> None:
         """Populate camera dropdown while preserving current selection if available."""
         previous_idx = self.selected_camera_index()
+        target_idx = (
+            previous_idx if self._cameras_populated else self._preferred_camera_index
+        )
         self.camera_combo.blockSignals(True)
         self.camera_combo.clear()
         if devices:
@@ -358,9 +391,10 @@ class PrepScreen(QWidget):
         else:
             self.camera_combo.addItem("Kamera 0 (Default)", 0)
 
-        match_pos = self.camera_combo.findData(previous_idx)
+        match_pos = self.camera_combo.findData(target_idx)
         self.camera_combo.setCurrentIndex(match_pos if match_pos >= 0 else 0)
         self.camera_combo.blockSignals(False)
+        self._cameras_populated = True
 
         if self.selected_camera_index() != previous_idx:
             self._emit_camera_config()
@@ -378,6 +412,50 @@ class PrepScreen(QWidget):
     def is_mirrored(self) -> bool:
         """Return whether horizontal un-mirroring is enabled."""
         return bool(self.mirror_checkbox.isChecked())
+
+    def is_preview_mirrored(self) -> bool:
+        """Return whether visual-only preview mirroring is enabled."""
+        return bool(self.preview_mirror_checkbox.isChecked())
+
+    def apply_user_settings(self, settings: UserSettings) -> None:
+        """Restore persisted prep preferences cleanly without firing config signals."""
+        self._preferred_camera_index = int(settings.camera_index)
+        widgets = (
+            self.camera_combo,
+            self.rotation_combo,
+            self.mirror_checkbox,
+            self.preview_mirror_checkbox,
+            self.pose_radio,
+            self.aruco_radio,
+            self.manual_start_radio,
+            self.auto_start_radio,
+        )
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            cam_pos = self.camera_combo.findData(int(settings.camera_index))
+            if cam_pos >= 0:
+                self.camera_combo.setCurrentIndex(cam_pos)
+            rot_pos = self.rotation_combo.findData(int(settings.rotation_deg))
+            if rot_pos >= 0:
+                self.rotation_combo.setCurrentIndex(rot_pos)
+            self.mirror_checkbox.setChecked(bool(settings.unmirror_input))
+            self.preview_mirror_checkbox.setChecked(bool(settings.preview_mirror))
+            self.video_canvas.set_preview_mirror(bool(settings.preview_mirror))
+            if settings.sensor_mode == "camera_aruco":
+                self.aruco_radio.setChecked(True)
+            else:
+                self.pose_radio.setChecked(True)
+            if settings.auto_start_enabled:
+                self.auto_start_radio.setChecked(True)
+            else:
+                self.manual_start_radio.setChecked(True)
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+        self._update_aruco_pill_visibility(None)
+        if not self.is_auto_start_enabled():
+            self.reset_auto_start_ui()
 
     def selected_sensor_mode(self) -> str:
         """Return selected orientation provider key ('camera_pose' or 'camera_aruco')."""
@@ -588,6 +666,9 @@ class PrepScreen(QWidget):
                 else "Marker ArUco: Salah ID"
             )
             self._set_pill(self.aruco_status_pill, pill_text, "warn")
+        elif aruco_issue == "rotated":
+            self._clear_mirror_warning()
+            self._set_pill(self.aruco_status_pill, "Marker ArUco: Miring / Terbalik", "warn")
         elif self._mirror_warning_latched:
             self._show_mirror_warning(self._mirror_warning_message)
             self._set_pill(

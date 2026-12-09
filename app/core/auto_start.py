@@ -286,7 +286,9 @@ class AutoStartTracker:
 
         if self._state == "DISARMED":
             geometry = _extract_torso_geometry(pose)
-            stepped_out = (geometry is None) or not (0.15 <= geometry[0] <= 0.85)
+            stepped_out = (not precheck_ready) and (
+                (geometry is None) or not (0.15 <= geometry[0] <= 0.85)
+            )
             if stepped_out:
                 if self._step_out_start_s is None:
                     self._step_out_start_s = now

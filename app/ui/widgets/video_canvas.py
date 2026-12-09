@@ -1,4 +1,4 @@
-"""Aspect-preserving live video widget supporting 16:9 and 9:16 camera feeds."""
+"""Aspect-preserving live video widget supporting 16:9, 9:16, and visual-only mirror."""
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPaintEvent, QPixmap, QResizeEvent
@@ -6,20 +6,36 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
 class VideoCanvas(QWidget):
-    """Display QImage frames with Qt.KeepAspectRatio without distorting orientation."""
+    """Display QImage frames with Qt.KeepAspectRatio and optional display-only mirror."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._raw_image: QImage | None = None
         self._pixmap: QPixmap | None = None
         self._scaled_pixmap: QPixmap | None = None
         self._scaled_size: QSize = QSize()
+        self._preview_mirror = False
         self.last_aspect_ratio: float = 0.0
         self._placeholder_text: str = "Menunggu tampilan kamera..."
-        self.setMinimumSize(320, 240)
+        self.setMinimumSize(300, 210)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
         )
+
+    @property
+    def preview_mirror(self) -> bool:
+        """Whether display-only horizontal mirroring is enabled."""
+        return self._preview_mirror
+
+    def set_preview_mirror(self, enabled: bool) -> None:
+        """Toggle visual-only horizontal mirroring without touching CV sensor input."""
+        target = bool(enabled)
+        if target == self._preview_mirror:
+            return
+        self._preview_mirror = target
+        self._rebuild_pixmap()
+        self.update()
 
     def set_placeholder_text(self, text: str) -> None:
         """Update placeholder message displayed when no video frame is active."""
@@ -31,6 +47,7 @@ class VideoCanvas(QWidget):
 
     def clear(self) -> None:
         """Clear the active frame and show placeholder guidance."""
+        self._raw_image = None
         self._pixmap = None
         self._scaled_pixmap = None
         self._scaled_size = QSize()
@@ -43,10 +60,18 @@ class VideoCanvas(QWidget):
             return
 
         self.last_aspect_ratio = float(image.width()) / float(image.height())
-        self._pixmap = QPixmap.fromImage(image)
+        self._raw_image = image.copy()
+        self._rebuild_pixmap()
+        self.update()
+
+    def _rebuild_pixmap(self) -> None:
+        if self._raw_image is None or self._raw_image.isNull():
+            self._pixmap = None
+        else:
+            disp = self._raw_image.mirrored(True, False) if self._preview_mirror else self._raw_image
+            self._pixmap = QPixmap.fromImage(disp)
         self._scaled_pixmap = None
         self._scaled_size = QSize()
-        self.update()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         """Invalidate scaled pixmap cache when the canvas dimensions change."""

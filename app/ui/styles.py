@@ -128,7 +128,7 @@ QLabel#StatusBanner[statusVariant="error"] {
 }
 
 QLabel#StepCounterLabel {
-    font-size: 64pt;
+    font-size: 48pt;
     font-weight: 800;
     color: #0F172A;
     background-color: transparent;
@@ -317,7 +317,7 @@ QPushButton[navStep="true"] {
     background-color: #F1F5F9;
     border: 1px solid #CBD5E1;
     border-radius: 6px;
-    padding: 6px 12px;
+    padding: 5px 9px;
     color: #334155;
     font-weight: 600;
 }

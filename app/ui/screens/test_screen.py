@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.models.domain import LiveMetrics
+from app.ui.styles import format_clinical_angle_deg
 from app.ui.widgets.video_canvas import VideoCanvas
 
 
@@ -30,16 +32,19 @@ class TestScreen(QWidget):
     def __init__(self, target_steps: int = 50, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._target_steps = int(target_steps)
+        self._current_state = "IDLE"
+        self._current_steps = 0
         self._build_ui()
         self._connect_signals()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 10, 16, 10)
+        root.setSpacing(8)
 
         title = QLabel("3. Kalibrasi & Pelaksanaan Fukuda Stepping Test")
         title.setObjectName("ScreenTitle")
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         root.addWidget(title)
 
         body = QHBoxLayout()
@@ -74,11 +79,11 @@ class TestScreen(QWidget):
         # Right: giant step counter, direction arrow, telemetry cards, controls
         panel = QFrame()
         panel.setObjectName("Card")
-        panel.setMinimumWidth(420)
+        panel.setMinimumWidth(340)
         panel.setMaximumWidth(560)
         panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(16, 16, 16, 16)
-        panel_layout.setSpacing(12)
+        panel_layout.setContentsMargins(14, 12, 14, 12)
+        panel_layout.setSpacing(8)
 
         counter_caption = QLabel("JUMLAH LANGKAH")
         counter_caption.setObjectName("SectionTitle")
@@ -103,7 +108,7 @@ class TestScreen(QWidget):
         self.direction_label = QLabel("● Netral")
         self.direction_label.setObjectName("DirectionBanner")
         self.direction_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.direction_label.setMinimumHeight(42)
+        self.direction_label.setMinimumHeight(36)
         self.direction_label.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed,
@@ -129,12 +134,12 @@ class TestScreen(QWidget):
 
         self.manual_stop_button = QPushButton("Selesaikan & Review Sekarang")
         self.manual_stop_button.setProperty("role", "warning")
-        self.manual_stop_button.setMinimumHeight(42)
+        self.manual_stop_button.setMinimumHeight(36)
         self.manual_stop_button.setEnabled(False)
 
         self.cancel_button = QPushButton("Batalkan / Ulangi")
         self.cancel_button.setProperty("role", "danger")
-        self.cancel_button.setMinimumHeight(38)
+        self.cancel_button.setMinimumHeight(34)
 
         panel_layout.addWidget(self.manual_stop_button)
         panel_layout.addWidget(self.cancel_button)
@@ -151,13 +156,13 @@ class TestScreen(QWidget):
     ) -> QLabel:
         card = QFrame()
         card.setObjectName("MetricCard")
-        card.setMinimumHeight(68)
+        card.setMinimumHeight(54)
         card.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Fixed,
         )
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(2)
         title = QLabel(caption)
         title.setObjectName("MutedLabel")
@@ -170,7 +175,23 @@ class TestScreen(QWidget):
 
     def _connect_signals(self) -> None:
         self.manual_stop_button.clicked.connect(self.manual_stop_requested.emit)
-        self.cancel_button.clicked.connect(self.cancel_requested.emit)
+        self.cancel_button.clicked.connect(self._on_cancel_clicked)
+
+    def _on_cancel_clicked(self) -> None:
+        if self._current_state == "RUNNING" or self._current_steps > 0:
+            ans = QMessageBox.question(
+                self,
+                "Batalkan Pengukuran?",
+                (
+                    f"Tes sedang berjalan ({self._current_steps} langkah terekam). "
+                    "Yakin ingin membatalkan dan mengulangi sesi ini?"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self.cancel_requested.emit()
 
     def set_target_steps(self, target_steps: int) -> None:
         """Update target step count shown on counter and progress bar."""
@@ -187,6 +208,8 @@ class TestScreen(QWidget):
         """Initialize the 3-second calibration countdown overlay."""
         self.setUpdatesEnabled(False)
         try:
+            self._current_state = "CALIBRATING"
+            self._current_steps = 0
             self._target_steps = max(1, int(target_steps))
             self.step_counter_label.setText(f"0 / {self._target_steps}")
             self.step_progress.setRange(0, self._target_steps)
@@ -202,7 +225,7 @@ class TestScreen(QWidget):
             secs = max(1, int(math.ceil(duration_s)))
             self.countdown_overlay.setText(
                 f"KALIBRASI DIAM — {secs}\n"
-                "Berdiri tegak diam, kedua lengan lurus ke depan, tutup mata."
+                "Mata tetap terbuka, luruskan kedua lengan ke depan."
             )
             self.countdown_overlay.show()
         finally:
@@ -212,6 +235,8 @@ class TestScreen(QWidget):
         """Refresh giant step counter, anatomical arrow, and countdown overlay."""
         self.setUpdatesEnabled(False)
         try:
+            self._current_state = metrics.state
+            self._current_steps = int(metrics.step_count)
             target = max(1, int(metrics.target_steps))
             self._target_steps = target
             step_text = f"{metrics.step_count} / {target}"
@@ -233,7 +258,7 @@ class TestScreen(QWidget):
                 self.direction_label.setText(dir_text)
 
             for lbl, txt in (
-                (self.yaw_value_label, f"{metrics.yaw_deg:+.1f}°"),
+                (self.yaw_value_label, format_clinical_angle_deg(metrics.yaw_deg)),
                 (self.tilt_value_label, f"{metrics.tilt_deg:+.1f}°"),
                 (self.sway_value_label, f"{metrics.sway_cm:+.1f} cm"),
                 (self.elapsed_value_label, f"{metrics.elapsed_s:.1f} dtk"),
@@ -241,12 +266,18 @@ class TestScreen(QWidget):
                 if lbl.text() != txt:
                     lbl.setText(txt)
 
-            if metrics.state == "CALIBRATING":
+            if metrics.state in {"CALIBRATING", "READY_COUNTDOWN"}:
                 secs = max(1, int(math.ceil(max(0.0, metrics.calibration_remaining_s))))
-                overlay_text = (
-                    f"KALIBRASI DIAM — {secs}\n"
-                    "Tetap berdiri diam dan tutup mata..."
-                )
+                if metrics.state == "CALIBRATING":
+                    overlay_text = (
+                        f"KALIBRASI DIAM — {secs}\n"
+                        "Mata tetap terbuka, luruskan kedua lengan ke depan."
+                    )
+                else:
+                    overlay_text = (
+                        f"TUTUP MATA — {secs}\n"
+                        "Bersiap jalan di tempat saat aba-aba Mulai!"
+                    )
                 if self.countdown_overlay.text() != overlay_text:
                     self.countdown_overlay.setText(overlay_text)
                 if self.countdown_overlay.isHidden():
