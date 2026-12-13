@@ -538,3 +538,52 @@ def test_engine_ready_countdown_unwraps_past_180_eliminates_phantom_shift_detren
     s_med = eng_med.get_summary()
     assert s_med is not None
     assert s_med.final_yaw_deg == pytest.approx(20.0, abs=0.5)
+
+
+def test_engine_adaptive_100_step_threshold_and_50_step_displacement_flag():
+    fast_cfg = replace(
+        load_config(),
+        calibration_duration_s=0.5,
+        start_countdown_duration_s=0.0,
+    )
+
+    # 1. 100-step protocol uses 45 deg threshold: 35 deg -> Normal
+    eng_100 = FSTSessionEngine(fast_cfg)
+    eng_100.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=100)
+    eng_100.start_calibration(0.0)
+    for k in range(6):
+        eng_100.process_frame(_pose(k * 0.1), OrientationSample(k * 0.1, 0.0, 0.0, 0.9, "camera_pose"), k * 0.1)
+    t = 0.6
+    for i in range(100):
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            eng_100.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift),
+                OrientationSample(t, 35.0, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    s100 = eng_100.get_summary()
+    assert s100 is not None
+    assert s100.clinical_flag == "Normal"
+
+    # 2. 50-step protocol with small yaw (10 deg) and >= 50 cm lateral shift -> Perlu Perhatian (Pergeseran)
+    eng_50 = FSTSessionEngine(fast_cfg)
+    eng_50.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=50)
+    eng_50.start_calibration(0.0)
+    for k in range(6):
+        eng_50.process_frame(_pose(k * 0.1, hip_x=0.50), OrientationSample(k * 0.1, 0.0, 0.0, 0.9, "camera_pose"), k * 0.1)
+    t = 0.6
+    for i in range(50):
+        is_left = i % 2 == 0
+        for lift in (0.0, 0.08, 0.0):
+            eng_50.process_frame(
+                _pose(t, left_lift=lift if is_left else 0.0, right_lift=0.0 if is_left else lift, hip_x=0.25),
+                OrientationSample(t, 10.0, 0.0, 0.9, "camera_pose"),
+                t,
+            )
+            t += 0.25
+    s50 = eng_50.get_summary()
+    assert s50 is not None
+    assert s50.est_lateral_shift_cm >= 50.0
+    assert s50.clinical_flag == "Perlu Perhatian (Pergeseran)"

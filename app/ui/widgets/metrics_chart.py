@@ -16,7 +16,9 @@ class MetricsChart(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._points: tuple[TimeseriesPoint, ...] = ()
-        self.setMinimumSize(300, 145)
+        self._yaw_threshold_deg: float = 30.0
+        self._lateral_threshold_cm: float | None = None
+        self.setMinimumSize(260, 130)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
@@ -30,14 +32,34 @@ class MetricsChart(QWidget):
     def clear(self) -> None:
         """Clear chart data and repaint empty state."""
         self._points = ()
+        self._yaw_threshold_deg = 30.0
+        self._lateral_threshold_cm = None
         self.update()
 
-    def set_timeseries(self, points: Sequence[TimeseriesPoint]) -> None:
-        """Load timeseries points and schedule repaint."""
+    def set_timeseries(
+        self,
+        points: Sequence[TimeseriesPoint],
+        *,
+        yaw_threshold_deg: float = 30.0,
+        lateral_threshold_cm: float | None = None,
+    ) -> None:
+        """Load timeseries points with protocol thresholds and schedule repaint."""
         self._points = tuple(
             pt
             for pt in points
             if math.isfinite(pt.t) and math.isfinite(pt.yaw) and math.isfinite(pt.sway_cm)
+        )
+        self._yaw_threshold_deg = (
+            float(yaw_threshold_deg)
+            if math.isfinite(yaw_threshold_deg) and yaw_threshold_deg > 0.0
+            else 30.0
+        )
+        self._lateral_threshold_cm = (
+            float(lateral_threshold_cm)
+            if lateral_threshold_cm is not None
+            and math.isfinite(lateral_threshold_cm)
+            and lateral_threshold_cm > 0.0
+            else None
         )
         self.update()
 
@@ -84,30 +106,39 @@ class MetricsChart(QWidget):
             t_min = self._points[0].t
             t_max = max(pt.t for pt in self._points)
 
+            sway_refs: tuple[float, ...] = ()
+            sway_title = "Goyangan Lateral / Sway (cm)  [− Kiri | + Kanan]"
+            if self._lateral_threshold_cm is not None:
+                sway_refs = (-self._lateral_threshold_cm, self._lateral_threshold_cm)
+                sway_title = (
+                    f"Goyangan Lateral / Sway (cm)  "
+                    f"[− Kiri | + Kanan | Batas 2D < {self._lateral_threshold_cm:g} cm]"
+                )
+
             self._draw_panel(
                 painter,
                 rect=yaw_rect,
-                title="Rotasi Badan / Yaw (°)  [− Kiri | + Kanan]",
+                title=f"Rotasi Badan / Yaw (°)  [− Kiri | + Kanan | Batas ±{self._yaw_threshold_deg:g}°]",
                 values=[pt.yaw for pt in self._points],
                 times=[pt.t for pt in self._points],
                 t_min=t_min,
                 t_max=t_max,
                 line_color=QColor("#0F766E"),
                 min_half_span=15.0,
-                ref_thresholds=(-30.0, 30.0),
+                ref_thresholds=(-self._yaw_threshold_deg, self._yaw_threshold_deg),
                 unit="°",
             )
             self._draw_panel(
                 painter,
                 rect=sway_rect,
-                title="Goyangan Lateral / Sway (cm)  [− Kiri | + Kanan]",
+                title=sway_title,
                 values=[pt.sway_cm for pt in self._points],
                 times=[pt.t for pt in self._points],
                 t_min=t_min,
                 t_max=t_max,
                 line_color=QColor("#2563EB"),
                 min_half_span=5.0,
-                ref_thresholds=(),
+                ref_thresholds=sway_refs,
                 unit=" cm",
             )
 

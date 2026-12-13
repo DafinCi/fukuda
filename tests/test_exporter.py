@@ -259,6 +259,57 @@ def test_exporter_sanitizes_nim_formula_avoids_xlsx_apostrophe_pollution_and_bui
         )
         assert "Data SPSS" in info_text
         assert "sensor_mode_code" in info_text
+        assert "displacement_flag_code" in info_text
         assert "Detrended" in info_text or "detrended" in info_text.lower()
+    finally:
+        wb.close()
+
+
+def test_exporter_supports_displacement_code_3_and_100_step_thresholds(
+    tmp_path: Path,
+) -> None:
+    disp_rec = replace(
+        _record(final_yaw_deg=8.0, est_lateral_shift_cm=30.0),
+        summary=replace(
+            _record().summary,
+            target_steps=50,
+            step_count=50,
+            final_yaw_deg=8.0,
+            clinical_flag="Perlu Perhatian (Pergeseran)",
+            est_lateral_shift_cm=30.0,
+            est_forward_shift_cm=40.0,
+        ),
+    )
+    proto100_rec = replace(
+        _record(final_yaw_deg=35.0, est_lateral_shift_cm=20.0),
+        id=2,
+        summary=replace(
+            _record().summary,
+            target_steps=100,
+            step_count=100,
+            final_yaw_deg=35.0,
+            clinical_flag="Normal",
+            est_lateral_shift_cm=20.0,
+            est_forward_shift_cm=30.0,
+        ),
+    )
+    xlsx_path = export_sessions_xlsx([disp_rec, proto100_rec], tmp_path / "protocols.xlsx")
+    wb = openpyxl.load_workbook(xlsx_path)
+    try:
+        ws_spss = wb["Data SPSS"]
+        headers = [c.value for c in ws_spss[1]]
+        r1 = {headers[i]: ws_spss.cell(row=2, column=i + 1).value for i in range(len(headers))}
+        r2 = {headers[i]: ws_spss.cell(row=3, column=i + 1).value for i in range(len(headers))}
+
+        assert r1["clinical_flag_code"] == 3
+        assert r1["displacement_flag_code"] == 2
+        assert r1["total_displacement_cm"] == 50.0
+        assert r1["yaw_threshold_deg"] == 30.0
+        assert r1["displacement_threshold_cm"] == 50.0
+
+        assert r2["clinical_flag_code"] == 1
+        assert r2["displacement_flag_code"] == 1
+        assert r2["yaw_threshold_deg"] == 45.0
+        assert r2["displacement_threshold_cm"] == 100.0
     finally:
         wb.close()

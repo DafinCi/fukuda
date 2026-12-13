@@ -1,4 +1,4 @@
-"""Screen 4: Post-test clinical review, chart inspection, and Save vs Discard gate."""
+"""Screen 4: Post-test dual-audience clinical review, floor map, chart inspection, and Save/Discard."""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clinical_criteria import interpret_test_summary
 from app.models.domain import CLINICAL_DISCLAIMER_ID, Participant, TestSummary
 from app.ui.styles import (
     clinical_flag_variant,
@@ -22,11 +23,11 @@ from app.ui.styles import (
     format_sensor_mode_id,
     set_status_variant,
 )
-from app.ui.widgets.metrics_chart import MetricsChart
+from app.ui.widgets.result_tabs import ResultVisualizationTabs
 
 
 class ReviewScreen(QWidget):
-    """Display locked TestSummary metrics, chart, disclaimer, and Save/Discard controls."""
+    """Display dual-audience interpretation, 4 primary cards, 3-tab visuals, and Save/Discard."""
 
     save_requested = Signal(str)
     save_with_action_requested = Signal(str, str)
@@ -40,7 +41,7 @@ class ReviewScreen(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 10, 16, 10)
+        root.setContentsMargins(16, 8, 16, 8)
         root.setSpacing(6)
 
         top_row = QHBoxLayout()
@@ -50,15 +51,14 @@ class ReviewScreen(QWidget):
         self.participant_summary_label = QLabel("Belum ada ringkasan tes")
         self.participant_summary_label.setObjectName("MutedLabel")
         self.participant_summary_label.setWordWrap(True)
-        self.participant_summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.participant_summary_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         self.clinical_flag_pill = QLabel("-")
         self.clinical_flag_pill.setProperty("pill", True)
-        self.clinical_flag_pill.setMinimumWidth(165)
+        self.clinical_flag_pill.setMinimumWidth(175)
         self.clinical_flag_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.clinical_flag_pill.setSizePolicy(
-            QSizePolicy.Policy.Fixed,
-            QSizePolicy.Policy.Fixed,
-        )
+        self.clinical_flag_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         set_status_variant(self.clinical_flag_pill, "neutral")
         top_row.addWidget(title, stretch=1)
         top_row.addSpacing(8)
@@ -66,27 +66,72 @@ class ReviewScreen(QWidget):
         top_row.addWidget(self.clinical_flag_pill)
         root.addLayout(top_row)
 
-        self.disclaimer_label = QLabel(CLINICAL_DISCLAIMER_ID)
-        self.disclaimer_label.setObjectName("DisclaimerBanner")
-        self.disclaimer_label.setWordWrap(True)
-        self.disclaimer_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        root.addWidget(self.disclaimer_label)
+        # Compact dual-audience interpretation + clinical disclaimer banner
+        self.interpretation_banner = QFrame()
+        self.interpretation_banner.setObjectName("InterpretationBanner")
+        self.interpretation_banner.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        set_status_variant(self.interpretation_banner, "neutral")
+        banner_layout = QVBoxLayout(self.interpretation_banner)
+        banner_layout.setContentsMargins(10, 6, 10, 6)
+        banner_layout.setSpacing(2)
 
-        # Summary metric cards grid
+        self.interpretation_headline_label = QLabel("Ringkasan Hasil Pengukuran")
+        self.interpretation_headline_label.setStyleSheet(
+            "font-size: 10.5pt; font-weight: 700; background-color: transparent;"
+        )
+        self.interpretation_headline_label.setWordWrap(True)
+
+        self.interpretation_body_label = QLabel("Menunggu data sesi...")
+        self.interpretation_body_label.setStyleSheet(
+            "font-size: 9.5pt; background-color: transparent;"
+        )
+        self.interpretation_body_label.setWordWrap(True)
+
+        self.disclaimer_label = QLabel(CLINICAL_DISCLAIMER_ID)
+        self.disclaimer_label.setObjectName("MutedLabel")
+        self.disclaimer_label.setStyleSheet("font-size: 8.5pt; background-color: transparent;")
+        self.disclaimer_label.setWordWrap(True)
+
+        banner_layout.addWidget(self.interpretation_headline_label)
+        banner_layout.addWidget(self.interpretation_body_label)
+        banner_layout.addWidget(self.disclaimer_label)
+        root.addWidget(self.interpretation_banner)
+
+        # 1 row x 4 primary dual-audience metric cards
         cards_grid = QGridLayout()
         cards_grid.setSpacing(6)
-        _, self.steps_value_label = self._make_metric_card(cards_grid, 0, 0, "Langkah & Status")
-        _, self.duration_value_label = self._make_metric_card(cards_grid, 0, 1, "Durasi & Kadensi")
-        _, self.yaw_value_label = self._make_metric_card(cards_grid, 0, 2, "Yaw Akhir & Puncak")
-        _, self.tilt_value_label = self._make_metric_card(cards_grid, 0, 3, "Tilt Frontal (Kiri/Kanan)")
-        _, self.sway_value_label = self._make_metric_card(cards_grid, 1, 0, "Goyangan Lateral (Sway)")
-        self.lateral_shift_title, self.lateral_shift_value_label = self._make_metric_card(
-            cards_grid, 1, 1, "Estimasi Geser Samping"
+        _, self.steps_value_label, _ = self._make_metric_card(
+            cards_grid,
+            0,
+            "Langkah & Protokol",
+            "Jumlah langkah terekam terhadap protokol baku FST (50 atau 100 langkah).",
+            with_badge=False,
         )
-        self.forward_shift_title, self.forward_shift_value_label = self._make_metric_card(
-            cards_grid, 1, 2, "Estimasi Geser Maju"
+        _, self.yaw_value_label, self.yaw_badge_label = self._make_metric_card(
+            cards_grid,
+            1,
+            "Putaran Badan (Yaw)",
+            "Arah dan sudut putaran badan dari posisi hadap awal. Melebihi batas menunjukkan deviasi rotasi.",
+            with_badge=True,
         )
-        _, self.sensor_value_label = self._make_metric_card(cards_grid, 1, 3, "Mode Sensor & Kualitas")
+        self.displacement_title_label, self.displacement_value_label, self.displacement_badge_label = (
+            self._make_metric_card(
+                cards_grid,
+                2,
+                "Pergeseran Posisi (2D)",
+                "Jarak total bergeser dari titik awal (gabungan geser samping & estimasi geser maju kamera tunggal).",
+                with_badge=True,
+            )
+        )
+        _, self.stability_value_label, _ = self._make_metric_card(
+            cards_grid,
+            3,
+            "Stabilitas Tubuh",
+            "Kestabilan goyangan samping (Sway RMS) dan kemiringan tubuh (Tilt) selama melangkah.",
+            with_badge=False,
+        )
         root.addLayout(cards_grid)
 
         self.quality_notes_label = QLabel()
@@ -95,41 +140,42 @@ class ReviewScreen(QWidget):
         self.quality_notes_label.hide()
         root.addWidget(self.quality_notes_label)
 
-        # Chart + examiner notes row
+        # Lower area: 3-tab visualization (left) + examiner notes & Save/Discard (right)
         lower = QHBoxLayout()
         lower.setSpacing(10)
 
-        self.metrics_chart = MetricsChart()
-        lower.addWidget(self.metrics_chart, stretch=3)
+        self.result_tabs = ResultVisualizationTabs()
+        self.metrics_chart = self.result_tabs.metrics_chart
+        lower.addWidget(self.result_tabs, stretch=3)
 
         notes_card = QFrame()
         notes_card.setObjectName("Card")
-        notes_card.setMinimumWidth(260)
-        notes_card.setMaximumWidth(380)
+        notes_card.setMinimumWidth(250)
+        notes_card.setMaximumWidth(370)
         notes_layout = QVBoxLayout(notes_card)
-        notes_layout.setContentsMargins(10, 10, 10, 10)
-        notes_layout.setSpacing(6)
+        notes_layout.setContentsMargins(10, 8, 10, 8)
+        notes_layout.setSpacing(5)
 
         notes_title = QLabel("Catatan Pemeriksa")
         notes_title.setObjectName("SectionTitle")
         self.notes_input = QPlainTextEdit()
-        self.notes_input.setMinimumHeight(40)
+        self.notes_input.setMinimumHeight(36)
         self.notes_input.setPlaceholderText(
-            "Tambahkan catatan pemeriksaan opsional (mis. pusing, posisi lengan, kondisi ruang)..."
+            "Tambahkan catatan opsional (mis. pusing, posisi lengan, kondisi ruang)..."
         )
         self.save_new_button = QPushButton("Simpan & Peserta Baru")
         self.save_new_button.setProperty("role", "primary")
-        self.save_new_button.setMinimumHeight(34)
+        self.save_new_button.setMinimumHeight(32)
 
         self.save_repeat_button = QPushButton("Simpan & Ulangi Peserta Ini")
-        self.save_repeat_button.setMinimumHeight(32)
+        self.save_repeat_button.setMinimumHeight(30)
 
         self.save_button = QPushButton("Simpan & Lihat Riwayat")
-        self.save_button.setMinimumHeight(32)
+        self.save_button.setMinimumHeight(30)
 
         self.discard_button = QPushButton("Buang & Ulangi Tes")
         self.discard_button.setProperty("role", "danger")
-        self.discard_button.setMinimumHeight(32)
+        self.discard_button.setMinimumHeight(30)
 
         notes_layout.addWidget(notes_title)
         notes_layout.addWidget(self.notes_input, stretch=1)
@@ -144,32 +190,48 @@ class ReviewScreen(QWidget):
     def _make_metric_card(
         self,
         grid: QGridLayout,
-        row: int,
         col: int,
         title_text: str,
-    ) -> tuple[QLabel, QLabel]:
+        tooltip_text: str,
+        *,
+        with_badge: bool,
+    ) -> tuple[QLabel, QLabel, QLabel | None]:
         card = QFrame()
         card.setObjectName("MetricCard")
         card.setMinimumWidth(140)
         card.setMinimumHeight(54)
-        card.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Fixed,
-        )
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        card.setToolTip(tooltip_text)
+
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setContentsMargins(9, 5, 9, 5)
         layout.setSpacing(2)
+
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(4)
         title = QLabel(title_text)
         title.setObjectName("MutedLabel")
+        title.setStyleSheet("font-size: 8.5pt; font-weight: 600; background-color: transparent;")
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        header_row.addWidget(title, stretch=1)
+
+        badge: QLabel | None = None
+        if with_badge:
+            badge = QLabel("-")
+            badge.setObjectName("MicroBadge")
+            set_status_variant(badge, "neutral")
+            header_row.addWidget(badge)
+
         value = QLabel("-")
         value.setWordWrap(True)
-        value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        value.setStyleSheet("font-size: 11pt; font-weight: 700; background-color: transparent;")
-        layout.addWidget(title)
+        value.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        value.setStyleSheet("font-size: 10pt; font-weight: 700; background-color: transparent;")
+
+        layout.addLayout(header_row)
         layout.addWidget(value)
-        grid.addWidget(card, row, col)
-        return title, value
+        grid.addWidget(card, 0, col)
+        return title, value, badge
 
     def _connect_signals(self) -> None:
         self.save_new_button.clicked.connect(
@@ -205,7 +267,7 @@ class ReviewScreen(QWidget):
         summary: TestSummary,
         participant: Participant | None = None,
     ) -> None:
-        """Populate review cards, chart, clinical status, and clear previous notes."""
+        """Populate interpretation banner, 4 primary cards, 3-tab visuals, and reset notes."""
         self.setUpdatesEnabled(False)
         try:
             self._summary = summary
@@ -224,39 +286,55 @@ class ReviewScreen(QWidget):
             else:
                 self.participant_summary_label.setText("Ringkasan Sesi Pengukuran")
 
+            interp = interpret_test_summary(summary, use_stored_flag=False)
+            th = interp.thresholds
+            flag_variant = clinical_flag_variant(summary.clinical_flag)
+
             self.clinical_flag_pill.setText(f"Referensi: {summary.clinical_flag}")
-            set_status_variant(
-                self.clinical_flag_pill,
-                clinical_flag_variant(summary.clinical_flag),
-            )
+            set_status_variant(self.clinical_flag_pill, flag_variant)
+
+            set_status_variant(self.interpretation_banner, flag_variant)
+            self.interpretation_headline_label.setText(interp.headline)
+            self.interpretation_body_label.setText(interp.plain_summary)
+            self.interpretation_banner.setToolTip(interp.clinical_note)
 
             self.steps_value_label.setText(
                 f"{summary.step_count} / {summary.target_steps} langkah\n"
-                f"({format_completion_status_id(summary.completion_status)})"
-            )
-            self.duration_value_label.setText(
-                f"{summary.duration_s:.1f} dtk\n{summary.cadence_spm:.1f} langkah/mnt"
+                f"{format_completion_status_id(summary.completion_status)} · {summary.duration_s:.1f} dtk"
             )
             self.yaw_value_label.setText(
-                f"{format_clinical_angle_deg(summary.final_yaw_deg)} ({summary.rotation_direction})\n"
-                f"Maks |Yaw|: {summary.max_abs_yaw_deg:.1f}°"
+                f"{format_clinical_angle_deg(summary.final_yaw_deg, threshold_deg=th.yaw_threshold_deg)} "
+                f"({summary.rotation_direction})\nMaks |Yaw|: {summary.max_abs_yaw_deg:.1f}°"
             )
-            self.tilt_value_label.setText(
-                f"Rata-rata: {summary.mean_tilt_deg:+.1f}° | Abs: {summary.mean_abs_tilt_deg:.1f}°\n"
-                f"Puncak |Tilt|: {summary.max_abs_tilt_deg:.1f}°"
+            if self.yaw_badge_label is not None:
+                if summary.step_count < summary.target_steps:
+                    self.yaw_badge_label.setText("Belum Selesai")
+                    set_status_variant(self.yaw_badge_label, "warn")
+                elif interp.yaw_exceeded:
+                    self.yaw_badge_label.setText(f"≥ {th.yaw_threshold_deg:g}°")
+                    set_status_variant(self.yaw_badge_label, "error")
+                else:
+                    self.yaw_badge_label.setText(f"≤ {th.yaw_threshold_deg:g}°")
+                    set_status_variant(self.yaw_badge_label, "ok")
+
+            self.displacement_value_label.setText(
+                f"{interp.total_displacement_cm:.1f} cm (Total 2D)\n"
+                f"Samping {summary.est_lateral_shift_cm:+.1f} · Estimasi {summary.est_forward_shift_cm:+.1f}*"
             )
-            self.sway_value_label.setText(
-                f"Rentang: {summary.sway_range_cm:.1f} cm\nRMS: {summary.sway_rms_cm:.1f} cm"
-            )
-            self.lateral_shift_value_label.setText(
-                f"{summary.est_lateral_shift_cm:+.1f} cm\n(Perkiraan lateral)"
-            )
-            self.forward_shift_value_label.setText(
-                f"{summary.est_forward_shift_cm:+.1f} cm\n(Perkiraan maju)"
-            )
-            self.sensor_value_label.setText(
-                f"{format_sensor_mode_id(summary.sensor_mode)}\n"
-                + ("Ada catatan kualitas" if summary.quality_notes else "Pelacakan normal")
+            if self.displacement_badge_label is not None:
+                if summary.step_count < summary.target_steps:
+                    self.displacement_badge_label.setText("Belum Selesai")
+                    set_status_variant(self.displacement_badge_label, "warn")
+                elif interp.displacement_exceeded:
+                    self.displacement_badge_label.setText(f"≥ {th.displacement_threshold_cm:g} cm")
+                    set_status_variant(self.displacement_badge_label, "warn")
+                else:
+                    self.displacement_badge_label.setText(f"< {th.displacement_threshold_cm:g} cm")
+                    set_status_variant(self.displacement_badge_label, "ok")
+
+            self.stability_value_label.setText(
+                f"Sway RMS {summary.sway_rms_cm:.1f} cm\n"
+                f"Tilt maks {summary.max_abs_tilt_deg:.1f}° · {format_sensor_mode_id(summary.sensor_mode)}"
             )
 
             if summary.quality_notes:
@@ -265,6 +343,6 @@ class ReviewScreen(QWidget):
             else:
                 self.quality_notes_label.hide()
 
-            self.metrics_chart.set_timeseries(summary.timeseries)
+            self.result_tabs.set_result(summary, interp, reset_tab=True)
         finally:
             self.setUpdatesEnabled(True)

@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -27,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from app.audio.cue_player import AudioCuePlayer
 from app.config import AppConfig
+from app.core.clinical_criteria import normalize_protocol_steps
 from app.data.database import Database, SessionRepository
 from app.data.settings_store import SettingsStore
 from app.models.domain import AutoStartStatus, Participant, TestSummary, UserSettings
@@ -93,10 +93,11 @@ class SettingsDialog(QDialog):
         layout.setSpacing(12)
 
         form = QFormLayout()
-        self.target_steps_spin = QSpinBox()
-        self.target_steps_spin.setRange(1, 500)
-        self.target_steps_spin.setValue(int(target_steps))
-        self.target_steps_spin.setSuffix(" langkah")
+        self.protocol_combo = QComboBox()
+        self.protocol_combo.addItem("Protokol 50 Langkah — Standar (≤ 30°, < 50 cm)", 50)
+        self.protocol_combo.addItem("Protokol 100 Langkah — Lanjutan (≤ 45°, < 100 cm)", 100)
+        proto_idx = self.protocol_combo.findData(normalize_protocol_steps(int(target_steps)))
+        self.protocol_combo.setCurrentIndex(proto_idx if proto_idx >= 0 else 0)
 
         self.step_sensitivity_combo = QComboBox()
         self.step_sensitivity_combo.addItem("Standar (~6,5 cm)", "standard")
@@ -114,7 +115,7 @@ class SettingsDialog(QDialog):
         self.mute_checkbox = QCheckBox("Bisukan semua aba-aba suara")
         self.mute_checkbox.setChecked(bool(muted))
 
-        form.addRow("Target Langkah Default:", self.target_steps_spin)
+        form.addRow("Protokol Tes FST:", self.protocol_combo)
         form.addRow("Sensitivitas Langkah:", self.step_sensitivity_combo)
         form.addRow("Profil Lensa ArUco:", self.lens_profile_combo)
         form.addRow("Audio Aba-aba:", self.mute_checkbox)
@@ -128,6 +129,10 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def selected_target_steps(self) -> int:
+        """Return the selected standard FST protocol step count (50 or 100)."""
+        return normalize_protocol_steps(int(self.protocol_combo.currentData() or 50))
 
 
 def _instantiate_worker(
@@ -189,7 +194,7 @@ class MainWindow(QMainWindow):
                 step_sensitivity=str(config.step_sensitivity),
             )
 
-        self.target_steps: int = int(self._user_settings.target_steps)
+        self.target_steps: int = normalize_protocol_steps(int(self._user_settings.target_steps))
         self._lens_profile: str = str(self._user_settings.lens_profile)
         self._step_sensitivity: str = str(self._user_settings.step_sensitivity)
         self._preview_mirror: bool = bool(self._user_settings.preview_mirror)
@@ -573,7 +578,7 @@ class MainWindow(QMainWindow):
             if dialog.exec() != int(QDialog.DialogCode.Accepted):
                 return
 
-            new_steps = int(dialog.target_steps_spin.value())
+            new_steps = dialog.selected_target_steps()
             new_muted = bool(dialog.mute_checkbox.isChecked())
             new_sens = str(dialog.step_sensitivity_combo.currentData() or "standard")
             new_lens = str(dialog.lens_profile_combo.currentData() or "auto")

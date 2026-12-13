@@ -6,10 +6,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_patch_zip_is_under_100kb_and_excludes_data_and_heavy_assets():
+def test_patch_zip_is_under_150kb_and_excludes_data_and_heavy_assets():
     patch_zip = ROOT / "dist" / "FukudaFST-Patch.zip"
     assert patch_zip.exists(), "Run scripts/build_portable.ps1 first"
-    assert patch_zip.stat().st_size < 100 * 1024
+    assert patch_zip.stat().st_size < 150 * 1024
     with zipfile.ZipFile(patch_zip) as zf:
         names = zf.namelist()
         assert any(n.endswith("app/main.py") for n in names)

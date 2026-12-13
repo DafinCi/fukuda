@@ -4,7 +4,9 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS: dict[str, tuple[str, str]] = {
+    "FukudaFloorMapWidget": ("app.ui.widgets.result_tabs", "FukudaFloorMapWidget"),
     "MetricsChart": ("app.ui.widgets.metrics_chart", "MetricsChart"),
+    "ResultVisualizationTabs": ("app.ui.widgets.result_tabs", "ResultVisualizationTabs"),
     "VideoCanvas": ("app.ui.widgets.video_canvas", "VideoCanvas"),
 }
 

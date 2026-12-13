@@ -239,7 +239,7 @@ def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatte
     # Missing file -> defaults
     assert store.load() == UserSettings()
 
-    # Round-trip save & load
+    # Round-trip save & load (locked to standard 50/100 medical protocols)
     custom = UserSettings(
         camera_index=1,
         rotation_deg=90,
@@ -248,12 +248,18 @@ def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatte
         sensor_mode="camera_aruco",
         lens_profile="phone",
         auto_start_enabled=True,
-        target_steps=30,
+        target_steps=100,
         muted=True,
         step_sensitivity="low_lift",
     )
     store.save(custom)
     assert store.load() == custom
+
+    # Legacy non-standard step counts normalize to nearest standard protocol (50 or 100)
+    store.save(UserSettings(target_steps=30))
+    assert store.load().target_steps == 50
+    store.save(UserSettings(target_steps=120))
+    assert store.load().target_steps == 100
 
     # Corrupt JSON -> defaults cleanly without raising
     settings_path.write_text("{corrupt json", encoding="utf-8")

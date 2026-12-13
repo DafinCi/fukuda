@@ -349,15 +349,15 @@ def test_mainwindow_audio_cues_settings_target_steps_and_error_handling(
     played_cues: list[str] = []
     monkeypatch.setattr(win.audio_player, "play", lambda cue: played_cues.append(cue) or True)
 
-    # Update target_steps via SettingsDialog
+    # Update protocol via SettingsDialog (locked to 50 or 100 standard steps)
     def _fake_exec(dialog_self: SettingsDialog) -> int:
-        dialog_self.target_steps_spin.setValue(30)
+        dialog_self.protocol_combo.setCurrentIndex(dialog_self.protocol_combo.findData(100))
         dialog_self.mute_checkbox.setChecked(True)
         return int(QDialog.DialogCode.Accepted)
 
     monkeypatch.setattr(SettingsDialog, "exec", _fake_exec)
     win.open_settings_dialog()
-    assert win.target_steps == 30
+    assert win.target_steps == 100
     assert win.audio_player.is_muted is True
     win.mute_button.setChecked(False)
     assert win.audio_player.is_muted is False
@@ -368,7 +368,7 @@ def test_mainwindow_audio_cues_settings_target_steps_and_error_handling(
     win.participant_screen.continue_button.click()
 
     worker = workers[0]
-    assert worker.precheck_calls[-1] == (160.0, "camera_pose", 30)
+    assert worker.precheck_calls[-1] == (160.0, "camera_pose", 100)
 
     # Frame routing on PrepScreen
     worker.frame_ready.emit(QImage(320, 180, QImage.Format_RGB888))
@@ -446,18 +446,18 @@ def test_mainwindow_audio_cues_settings_target_steps_and_error_handling(
     assert played_cues[-1] == "selesai"
 
     summary = _dummy_summary(
-        target_steps=30,
-        step_count=30,
+        target_steps=100,
+        step_count=100,
         completion_status="completed",
         clinical_flag="Deviasi Signifikan",
-        final_yaw_deg=-35.0,
+        final_yaw_deg=-50.0,
         rotation_direction="Kiri",
     )
     worker.summary_ready.emit(summary)
     assert win.stacked_widget.currentWidget() is win.review_screen
     assert CLINICAL_DISCLAIMER_ID in win.review_screen.disclaimer_label.text()
-    assert "Estimasi" in win.review_screen.lateral_shift_title.text()
-    assert "Estimasi" in win.review_screen.forward_shift_title.text()
+    assert "Estimasi" in win.review_screen.displacement_value_label.text()
+    assert "Estimasi" in win.review_screen.result_tabs.clinical_details_label.text()
 
     # Cancel test button returns to PrepScreen and resets worker
     monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
@@ -1721,7 +1721,7 @@ def test_visual_preview_mirror_does_not_toggle_worker_cv_mirror_and_settings_per
     assert worker.configured_calls[-1][2] is False  # CV mirror NOT toggled!
 
     def _fake_exec(dlg_self: SettingsDialog) -> int:
-        dlg_self.target_steps_spin.setValue(40)
+        dlg_self.protocol_combo.setCurrentIndex(dlg_self.protocol_combo.findData(100))
         dlg_self.mute_checkbox.setChecked(True)
         dlg_self.step_sensitivity_combo.setCurrentIndex(
             dlg_self.step_sensitivity_combo.findData("low_lift")
@@ -1747,7 +1747,7 @@ def test_visual_preview_mirror_does_not_toggle_worker_cv_mirror_and_settings_per
         camera_lister=lambda: [],
     )
     qtbot.addWidget(win2)
-    assert win2.target_steps == 40
+    assert win2.target_steps == 100
     assert win2.audio_player.is_muted is True
     assert win2.prep_screen.preview_mirror_checkbox.isChecked() is True
     assert win2.prep_screen.video_canvas.preview_mirror is True
@@ -1953,6 +1953,127 @@ def test_ready_countdown_overlay_error_audio_confirmations_and_three_review_save
     win.history_screen.search_input.setText("220114")
     assert "3 Sesi" in win.history_screen.export_xlsx_button.text()
     win.close()
+
+
+def test_styles_settings_coercion_and_dual_audience_tabs_and_viewport_fit(qtbot, tmp_path: Path):
+    import json
+    from app.data.settings_store import SettingsStore
+    from app.models.domain import TimeseriesPoint
+    from app.ui.screens.history_screen import HistoryScreen
+    from app.ui.screens.review_screen import ReviewScreen
+    from app.ui.screens.test_screen import TestScreen
+    from app.ui.styles import clinical_flag_variant, format_clinical_angle_deg
+    from app.ui.widgets.result_tabs import FukudaFloorMapWidget, ResultVisualizationTabs
+
+    assert format_clinical_angle_deg(44.96, threshold_deg=45.0) == "+44.96°"
+    assert format_clinical_angle_deg(-44.96, threshold_deg=45.0) == "-44.96°"
+    assert clinical_flag_variant("Perlu Perhatian (Pergeseran)") == "warn"
+
+    # Legacy settings.json normalization to standard medical protocols (50 / 100)
+    s_path = tmp_path / "settings.json"
+    s_path.write_text(json.dumps({"target_steps": 70}), encoding="utf-8")
+    assert SettingsStore(s_path).load().target_steps == 50
+    s_path.write_text(json.dumps({"target_steps": 120}), encoding="utf-8")
+    assert SettingsStore(s_path).load().target_steps == 100
+
+    # FukudaFloorMapWidget and ResultVisualizationTabs render across all clinical cases
+    fmap = FukudaFloorMapWidget()
+    qtbot.addWidget(fmap)
+    fmap.resize(420, 320)
+    assert not fmap.grab().isNull()
+
+    tabs = ResultVisualizationTabs()
+    qtbot.addWidget(tabs)
+    tabs.resize(520, 340)
+    assert tabs.currentIndex() == 0
+    assert tabs.count() == 3
+
+    pts = (
+        TimeseriesPoint(0.0, 0.0, 0.0, 0.0, 0),
+        TimeseriesPoint(20.0, 12.0, 0.5, 4.0, 50),
+    )
+    for flag, yaw, lat, fwd, steps in (
+        ("Normal", 12.0, 8.0, 14.0, 50),
+        ("Perlu Perhatian (Pergeseran)", 10.0, 30.0, 40.0, 50),
+        ("Deviasi Signifikan", 52.0, 90.0, 110.0, 100),
+    ):
+        s = replace(
+            _dummy_summary(
+                target_steps=steps,
+                step_count=steps,
+                completion_status="completed",
+                clinical_flag=flag,
+                final_yaw_deg=yaw,
+                rotation_direction="Kanan",
+            ),
+            est_lateral_shift_cm=lat,
+            est_forward_shift_cm=fwd,
+            timeseries=pts,
+        )
+        tabs.set_result(s)
+        assert not tabs.floor_map.grab().isNull()
+        assert not tabs.metrics_chart.grab().isNull()
+        assert "Estimasi" in tabs.clinical_details_label.text()
+
+    # ReviewScreen fits 1366x768 @ 125% DPI viewport (1092, 560) cleanly without clipped save buttons
+    rs = ReviewScreen()
+    qtbot.addWidget(rs)
+    rs.resize(1092, 560)
+    rs.show()
+    disp_summary = replace(
+        _dummy_summary(
+            target_steps=50,
+            step_count=50,
+            completion_status="completed",
+            clinical_flag="Perlu Perhatian (Pergeseran)",
+            final_yaw_deg=11.0,
+            rotation_direction="Kanan",
+        ),
+        est_lateral_shift_cm=30.0,
+        est_forward_shift_cm=40.0,
+        timeseries=pts,
+    )
+    rs.set_review_data(disp_summary)
+    qtbot.wait(20)
+    assert rs.result_tabs.currentIndex() == 0
+    assert "Pergeseran" in rs.interpretation_headline_label.text()
+    for btn in (rs.save_new_button, rs.save_repeat_button, rs.save_button, rs.discard_button):
+        bottom_right = btn.mapTo(rs, btn.rect().bottomRight())
+        assert bottom_right.y() <= rs.height()
+
+    # HistoryScreen preserves legacy DB clinical_flag while surfacing modern interpretation
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+    ParticipantRepository(db).upsert(
+        Participant(nim="220999", full_name="Bima", age=23, gender="L", height_cm=172.0)
+    )
+    legacy_summary = replace(
+        _dummy_summary(
+            target_steps=50,
+            step_count=50,
+            completion_status="completed",
+            clinical_flag="Normal",
+            final_yaw_deg=9.0,
+            rotation_direction="Kanan",
+        ),
+        est_lateral_shift_cm=60.0,
+        est_forward_shift_cm=10.0,
+    )
+    SessionRepository(db).save_session("220999", legacy_summary)
+    hs = HistoryScreen(cfg, db)
+    qtbot.addWidget(hs)
+    hs.refresh_sessions()
+    assert hs.detail_flag_pill.text() == "Referensi: Normal"
+    assert "Status tersimpan historis" in hs.detail_body_label.text()
+    assert hs.detail_tabs.currentIndex() == 0
+
+    # TestScreen updates active protocol hint dynamically between 50 and 100 steps
+    ts = TestScreen(target_steps=50)
+    qtbot.addWidget(ts)
+    assert "30°" in ts.protocol_hint_label.text() and "50 cm" in ts.protocol_hint_label.text()
+    ts.set_target_steps(100)
+    assert "45°" in ts.protocol_hint_label.text() and "100 cm" in ts.protocol_hint_label.text()
 
 
 

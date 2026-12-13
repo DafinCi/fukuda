@@ -37,7 +37,8 @@ Di layar `2. Persiapan`:
   `Mulai Kalibrasi` (Kalibrasi dilakukan 2 tahap: 3 detik **mata terbuka** sambil
   meluruskan kedua lengan ke depan, lalu ikuti aba-aba **tutup mata** 6 detik
   hingga terdengar bunyi *Mulai* sebelum mulai berjalan di tempat).
-  * Di menu `Pengaturan` (pojok kanan atas), Anda dapat mengatur `Target Langkah`,
+  * Di menu `Pengaturan` (pojok kanan atas), Anda dapat memilih `Protokol Tes FST`
+    baku (`50 Langkah: batas <= 30°, < 50 cm` atau `100 Langkah: batas <= 45°, < 100 cm`),
     `Sensitivitas Langkah` (`Standar (~6,5 cm)` atau `Langkah Rendah / Lansia (~4,5 cm)`),
     `Profil Lensa ArUco` (`Otomatis`/`Webcam`/`HP`), serta `Bisukan Audio`.
     Semua pengaturan tersimpan otomatis antar sesi aplikasi.
@@ -75,7 +76,7 @@ e. Di layar `2. Persiapan`, pilih mode `Kamera + ArUco (Akurasi Tinggi)`.
 
 4. CARA UPDATE KODE DARI WHATSAPP (`FukudaFST-Patch.zip`)
 ------------------------------------------------------------------------
-Jika ada perbaikan/update dari tim, cukup kirim `FukudaFST-Patch.zip` (< 100 KB):
+Jika ada perbaikan/update dari tim, cukup kirim `FukudaFST-Patch.zip` (< 150 KB):
 a. Tutup aplikasi Fukuda FST terlebih dahulu.
 b. Ekstrak `FukudaFST-Patch.zip` langsung ke dalam folder `C:\FukudaFST\`
    (BUKAN ke `C:\`), lalu pilih **Replace / Timpa** (*Replace the files in
@@ -84,7 +85,11 @@ c. AMAN: Semua data peserta & hasil tes di `data\fukuda.db`, hasil ekspor
    CSV/Excel di `data\exports\`, folder `runtime\`, model AI, dan audio
    tidak tersentuh maupun terhapus.
 
-Catatan Audio Aba-aba & Ekspor Data:
+Catatan Membaca Hasil, Audio Aba-aba & Ekspor Data:
+- Pada layar `4. Review` dan `5. Riwayat`, bagian atas menampilkan ringkasan bahasa
+  awam & klinis; di bawahnya tersedia 3 tab: `Peta Lantai Fukuda` (tampak atas
+  lingkaran batas 50/100 cm & sektor +-30°/+-45°), `Grafik Waktu (Yaw & Sway)`,
+  dan `Rincian Klinis`. Catatan: jarak geser maju adalah estimasi kamera tunggal.
 - File aba-aba offline (`kalibrasi.wav`, `mulai.wav`, `setengah.wav`,
   `selesai.wav`, `siap_beep.wav`, dan `gagal.wav`) di `app\assets\audio\*.wav`
   dapat diganti dengan rekaman .wav PCM menggunakan nama file yang sama.

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clinical_criteria import interpret_test_summary
 from app.config import AppConfig
 from app.data.database import Database, SessionRepository
 from app.data.exporter import export_sessions_csv, export_sessions_xlsx
@@ -42,7 +43,7 @@ from app.ui.styles import (
     format_sensor_mode_id,
     set_status_variant,
 )
-from app.ui.widgets.metrics_chart import MetricsChart
+from app.ui.widgets.result_tabs import ResultVisualizationTabs
 from app.workers.background_task import run_off_main_thread
 
 _HEADERS: tuple[str, ...] = (
@@ -342,36 +343,50 @@ class HistoryScreen(QWidget):
         detail_header.addWidget(self.detail_flag_pill)
         detail_layout.addLayout(detail_header)
 
-        # Bounded scroll area prevents summary line-count shifts from jumping detail_chart
-        detail_scroll = QScrollArea()
-        detail_scroll.setWidgetResizable(True)
-        detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        detail_scroll.setMinimumHeight(80)
-        detail_scroll.setMaximumHeight(132)
+        # Compact participant header + dual-audience narrative banner + 3-tab visuals
         self.detail_summary_label = QLabel(
-            "Pilih satu sesi pada tabel untuk melihat detail dan grafik."
+            "Pilih satu sesi pada tabel untuk melihat ringkasan, peta lantai, dan grafik."
         )
         self.detail_summary_label.setWordWrap(True)
-        self.detail_summary_label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+        self.detail_summary_label.setStyleSheet("font-size: 9pt; background-color: transparent;")
+        detail_layout.addWidget(self.detail_summary_label)
+
+        self.detail_interpretation_banner = QFrame()
+        self.detail_interpretation_banner.setObjectName("InterpretationBanner")
+        self.detail_interpretation_banner.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        self.detail_summary_label.setStyleSheet("background-color: transparent;")
-        detail_scroll.setWidget(self.detail_summary_label)
-        detail_layout.addWidget(detail_scroll)
+        set_status_variant(self.detail_interpretation_banner, "neutral")
+        detail_banner_layout = QVBoxLayout(self.detail_interpretation_banner)
+        detail_banner_layout.setContentsMargins(8, 5, 8, 5)
+        detail_banner_layout.setSpacing(2)
+        self.detail_headline_label = QLabel("Belum ada sesi dipilih")
+        self.detail_headline_label.setStyleSheet(
+            "font-size: 9.5pt; font-weight: 700; background-color: transparent;"
+        )
+        self.detail_headline_label.setWordWrap(True)
+        self.detail_body_label = QLabel("")
+        self.detail_body_label.setStyleSheet("font-size: 8.5pt; background-color: transparent;")
+        self.detail_body_label.setWordWrap(True)
+        detail_banner_layout.addWidget(self.detail_headline_label)
+        detail_banner_layout.addWidget(self.detail_body_label)
+        detail_layout.addWidget(self.detail_interpretation_banner)
 
-        self.detail_chart = MetricsChart()
-        self.detail_chart.setMinimumSize(280, 135)
-        detail_layout.addWidget(self.detail_chart, stretch=1)
+        self.detail_tabs = ResultVisualizationTabs()
+        self.detail_chart = self.detail_tabs.metrics_chart
+        detail_layout.addWidget(self.detail_tabs, stretch=1)
 
+        footer_row = QHBoxLayout()
         self.detail_disclaimer_label = QLabel(CLINICAL_DISCLAIMER_ID)
-        self.detail_disclaimer_label.setObjectName("DisclaimerBanner")
+        self.detail_disclaimer_label.setObjectName("MutedLabel")
+        self.detail_disclaimer_label.setStyleSheet("font-size: 8pt; background-color: transparent;")
         self.detail_disclaimer_label.setWordWrap(True)
-        detail_layout.addWidget(self.detail_disclaimer_label)
-
         self.delete_button = QPushButton("Hapus Sesi")
         self.delete_button.setProperty("role", "danger")
         self.delete_button.setEnabled(False)
-        detail_layout.addWidget(self.delete_button, alignment=Qt.AlignmentFlag.AlignRight)
+        footer_row.addWidget(self.detail_disclaimer_label, stretch=1)
+        footer_row.addWidget(self.delete_button)
+        detail_layout.addLayout(footer_row)
 
         splitter.addWidget(detail_card)
         splitter.setStretchFactor(0, 3)
@@ -463,7 +478,10 @@ class HistoryScreen(QWidget):
             self.detail_summary_label.setText(
                 "Tidak ada sesi yang dipilih atau cocok dengan filter."
             )
-            self.detail_chart.clear()
+            set_status_variant(self.detail_interpretation_banner, "neutral")
+            self.detail_headline_label.setText("Belum ada sesi dipilih")
+            self.detail_body_label.setText("")
+            self.detail_tabs.clear()
             self.delete_button.setEnabled(False)
         finally:
             self.setUpdatesEnabled(True)
@@ -483,8 +501,11 @@ class HistoryScreen(QWidget):
         self.setUpdatesEnabled(False)
         try:
             s = rec.summary
+            interp = interpret_test_summary(s, use_stored_flag=True)
+            variant = clinical_flag_variant(s.clinical_flag)
+
             self.detail_flag_pill.setText(f"Referensi: {s.clinical_flag}")
-            set_status_variant(self.detail_flag_pill, clinical_flag_variant(s.clinical_flag))
+            set_status_variant(self.detail_flag_pill, variant)
 
             participant_parts = [
                 f"Peserta: {rec.participant_name} ({rec.participant_nim})",
@@ -495,23 +516,25 @@ class HistoryScreen(QWidget):
             if rec.participant_gender:
                 participant_parts.append(f"JK: {rec.participant_gender}")
 
-            lines = [
-                " | ".join(participant_parts),
-                f"Waktu Tes: {rec.tested_at.replace('T', ' ')} | Mode: {format_sensor_mode_id(s.sensor_mode)}",
-                f"Langkah: {s.step_count} / {s.target_steps} ({format_completion_status_id(s.completion_status)}) | "
-                f"Durasi: {s.duration_s:.1f} dtk | Kadensi: {s.cadence_spm:.1f} /mnt",
-                f"Yaw Akhir: {format_clinical_angle_deg(s.final_yaw_deg)} ({s.rotation_direction}) | Maks |Yaw|: {s.max_abs_yaw_deg:.1f}°",
-                f"Tilt Rata-rata: {s.mean_tilt_deg:+.1f}° | Abs: {s.mean_abs_tilt_deg:.1f}° | Puncak: {s.max_abs_tilt_deg:.1f}°",
-                f"Sway: Rentang {s.sway_range_cm:.1f} cm | RMS {s.sway_rms_cm:.1f} cm",
-                f"Estimasi Geser Samping: {s.est_lateral_shift_cm:+.1f} cm | Estimasi Geser Maju: {s.est_forward_shift_cm:+.1f} cm",
-            ]
-            if s.quality_notes:
-                lines.append(f"Catatan Kualitas: {s.quality_notes}")
-            if rec.examiner_notes:
-                lines.append(f"Catatan Pemeriksa: {rec.examiner_notes}")
+            self.detail_summary_label.setText(
+                " | ".join(participant_parts)
+                + f"\nWaktu: {rec.tested_at.replace('T', ' ')} | "
+                f"Langkah: {s.step_count}/{s.target_steps} ({format_completion_status_id(s.completion_status)}) | "
+                f"Mode: {format_sensor_mode_id(s.sensor_mode)}"
+            )
 
-            self.detail_summary_label.setText("\n".join(lines))
-            self.detail_chart.set_timeseries(self._load_timeseries_for(rec))
+            set_status_variant(self.detail_interpretation_banner, variant)
+            self.detail_headline_label.setText(interp.headline)
+            self.detail_body_label.setText(f"{interp.plain_summary} {interp.clinical_note}")
+
+            pts = self._load_timeseries_for(rec)
+            self.detail_tabs.set_result(
+                s,
+                interp,
+                examiner_notes=rec.examiner_notes,
+                timeseries=pts,
+                reset_tab=False,
+            )
             self.delete_button.setEnabled(True)
         finally:
             self.setUpdatesEnabled(True)

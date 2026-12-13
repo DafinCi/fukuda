@@ -6,6 +6,16 @@ import csv
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from app.core.clinical_criteria import (
+    CLINICAL_FLAG_DISPLACEMENT,
+    CLINICAL_FLAG_INCOMPLETE,
+    CLINICAL_FLAG_NORMAL,
+    CLINICAL_FLAG_SIGNIFICANT,
+    DISPLACEMENT_FLAG_ATTENTION,
+    DISPLACEMENT_FLAG_INCOMPLETE,
+    DISPLACEMENT_FLAG_NORMAL,
+    interpret_test_summary,
+)
 from app.models.domain import (
     CLINICAL_DISCLAIMER_ID,
     TestSessionRecord,
@@ -43,6 +53,10 @@ _EXPORT_HEADERS: tuple[str, ...] = (
     "Sway RMS (cm)",
     "Estimasi Geser Samping (cm)",
     "Estimasi Maju (cm)",
+    "Jarak Pergeseran Total 2D (cm)",
+    "Status Pergeseran (Referensi)",
+    "Ambang Yaw Protokol (deg)",
+    "Ambang Pergeseran Protokol (cm)",
     "Catatan Kualitas",
     "Catatan Pemeriksa",
 )
@@ -76,6 +90,11 @@ _SPSS_HEADERS: tuple[str, ...] = (
     "sway_rms_cm",
     "est_lateral_shift_cm",
     "est_forward_shift_cm",
+    "total_displacement_cm",
+    "displacement_flag",
+    "displacement_flag_code",
+    "yaw_threshold_deg",
+    "displacement_threshold_cm",
     "quality_notes",
     "examiner_notes",
 )
@@ -95,9 +114,15 @@ _DIRECTION_CODES: dict[str, int] = {
     "Kanan": 2,
 }
 _CLINICAL_FLAG_CODES: dict[str, int] = {
-    "Tidak Lengkap": 0,
-    "Normal": 1,
-    "Deviasi Signifikan": 2,
+    CLINICAL_FLAG_INCOMPLETE: 0,
+    CLINICAL_FLAG_NORMAL: 1,
+    CLINICAL_FLAG_SIGNIFICANT: 2,
+    CLINICAL_FLAG_DISPLACEMENT: 3,
+}
+_DISPLACEMENT_FLAG_CODES: dict[str, int] = {
+    DISPLACEMENT_FLAG_INCOMPLETE: 0,
+    DISPLACEMENT_FLAG_NORMAL: 1,
+    DISPLACEMENT_FLAG_ATTENTION: 2,
 }
 
 
@@ -123,6 +148,7 @@ def sanitize_spreadsheet_cell(value: str) -> str:
 
 def _session_to_csv_row(record: TestSessionRecord) -> list[Any]:
     summary = record.summary
+    interp = interpret_test_summary(summary, use_stored_flag=True)
     return [
         record.id,
         sanitize_spreadsheet_cell(record.participant_nim),
@@ -148,6 +174,10 @@ def _session_to_csv_row(record: TestSessionRecord) -> list[Any]:
         summary.sway_rms_cm,
         summary.est_lateral_shift_cm,
         summary.est_forward_shift_cm,
+        round(interp.total_displacement_cm, 2),
+        interp.displacement_flag,
+        interp.thresholds.yaw_threshold_deg,
+        interp.thresholds.displacement_threshold_cm,
         sanitize_spreadsheet_cell(summary.quality_notes),
         sanitize_spreadsheet_cell(record.examiner_notes),
     ]
@@ -155,6 +185,7 @@ def _session_to_csv_row(record: TestSessionRecord) -> list[Any]:
 
 def _session_to_xlsx_fst_row(record: TestSessionRecord) -> list[Any]:
     summary = record.summary
+    interp = interpret_test_summary(summary, use_stored_flag=True)
     return [
         record.id,
         record.participant_nim,
@@ -180,6 +211,10 @@ def _session_to_xlsx_fst_row(record: TestSessionRecord) -> list[Any]:
         summary.sway_rms_cm,
         summary.est_lateral_shift_cm,
         summary.est_forward_shift_cm,
+        round(interp.total_displacement_cm, 2),
+        interp.displacement_flag,
+        interp.thresholds.yaw_threshold_deg,
+        interp.thresholds.displacement_threshold_cm,
         summary.quality_notes,
         record.examiner_notes,
     ]
@@ -187,6 +222,7 @@ def _session_to_xlsx_fst_row(record: TestSessionRecord) -> list[Any]:
 
 def _session_to_spss_row(record: TestSessionRecord) -> list[Any]:
     s = record.summary
+    interp = interpret_test_summary(s, use_stored_flag=True)
     return [
         record.id,
         record.participant_nim,
@@ -216,6 +252,11 @@ def _session_to_spss_row(record: TestSessionRecord) -> list[Any]:
         s.sway_rms_cm,
         s.est_lateral_shift_cm,
         s.est_forward_shift_cm,
+        round(interp.total_displacement_cm, 2),
+        interp.displacement_flag,
+        _DISPLACEMENT_FLAG_CODES.get(interp.displacement_flag, -1),
+        interp.thresholds.yaw_threshold_deg,
+        interp.thresholds.displacement_threshold_cm,
         s.quality_notes,
         record.examiner_notes,
     ]
@@ -326,9 +367,17 @@ def export_sessions_xlsx(
                 "(berlaku untuk Yaw, Tilt, dan Estimasi Geser Samping).",
             ),
             (
-                "Ambang Batas Yaw Akhir (Referensi)",
-                "|Yaw| < 5° = Netral; 5° <= |Yaw| < 30° = Deviasi Ringan-Sedang; "
-                "|Yaw| >= 30° = Deviasi Signifikan.",
+                "Standar Protokol Medis & Ambang Batas",
+                "Deadzone arah netral: |Yaw| < 5°. "
+                "Protokol 50 langkah: Normal bila |Yaw| < 30° dan Jarak 2D < 50 cm; "
+                "|Yaw| >= 30° = Deviasi Signifikan; Jarak 2D >= 50 cm (Yaw normal) = Perlu Perhatian (Pergeseran). "
+                "Protokol 100 langkah: Normal bila |Yaw| < 45° dan Jarak 2D < 100 cm; "
+                "|Yaw| >= 45° = Deviasi Signifikan; Jarak 2D >= 100 cm (Yaw normal) = Perlu Perhatian (Pergeseran).",
+            ),
+            (
+                "Jarak Pergeseran Total 2D & Estimasi Kamera Tunggal",
+                "total_displacement_cm = sqrt(samping^2 + maju^2). Catatan: 'Estimasi Maju (cm)' "
+                "dihitung dari perubahan skala torso kamera tunggal dan dapat dipengaruhi postur membungkuk.",
             ),
             (
                 "Detrended Sway vs Estimasi Geser",
@@ -341,7 +390,8 @@ def export_sessions_xlsx(
                 "sensor_mode_code (1 = camera_pose, 2 = camera_aruco, 3 = imu_6dof); "
                 "completion_code (1 = completed, 2 = manual_stop); "
                 "direction_code (0 = Netral, 1 = Kiri, 2 = Kanan); "
-                "clinical_flag_code (0 = Tidak Lengkap, 1 = Normal, 2 = Deviasi Signifikan).",
+                "clinical_flag_code (0 = Tidak Lengkap, 1 = Normal, 2 = Deviasi Signifikan, 3 = Perlu Perhatian (Pergeseran)); "
+                "displacement_flag_code (0 = Tidak Lengkap, 1 = Normal, 2 = Perlu Perhatian).",
             ),
         ]
         for row_idx, (section, description) in enumerate(info_rows, start=2):

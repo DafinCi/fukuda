@@ -5,6 +5,7 @@ import statistics
 
 from app.config import AppConfig
 from app.core.calibration import CalibrationEngine
+from app.core.clinical_criteria import classify_clinical_flag
 from app.core.step_counter import StepCounter
 from app.models.domain import (
     CalibrationBaseline,
@@ -53,29 +54,6 @@ def classify_rotation_direction(
     if not math.isfinite(yaw) or abs(yaw) < deadzone or yaw == 0.0:
         return "Netral"
     return "Kiri" if yaw < 0.0 else "Kanan"
-
-
-def classify_clinical_flag(
-    final_yaw_deg: float,
-    step_count: int,
-    target_steps: int,
-    threshold_deg: float = 30.0,
-) -> str:
-    """Classify FST clinical reference status from completion and final yaw angle."""
-    threshold = float(threshold_deg)
-    if not math.isfinite(threshold) or threshold <= 0.0:
-        raise ValueError(
-            f"threshold_deg must be positive and finite, got {threshold_deg!r}"
-        )
-
-    if int(target_steps) <= 0 or int(step_count) < int(target_steps):
-        return "Tidak Lengkap"
-
-    yaw = float(final_yaw_deg)
-    if not math.isfinite(yaw):
-        return "Tidak Lengkap"
-
-    return "Deviasi Signifikan" if abs(yaw) >= threshold else "Normal"
 
 
 class FSTSessionEngine:
@@ -617,7 +595,8 @@ class FSTSessionEngine:
             final_yaw_deg,
             step_count,
             self._target_steps,
-            self._config.yaw_clinical_threshold_deg,
+            lateral_shift_cm=est_lateral_shift_cm,
+            forward_shift_cm=est_forward_shift_cm,
         )
 
         if self._tilt_samples:

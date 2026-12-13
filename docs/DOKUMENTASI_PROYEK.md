@@ -48,6 +48,7 @@ Aplikasi dirancang untuk membantu pengukuran **Fukuda Stepping Test** di lingkun
 | [`app/core/precheck.py`](../app/core/precheck.py) | Memeriksa visibilitas wajib bahu–mata kaki + minimal 1 landmark kepala, batas skala teradaptasi rasio aspek `16:9` vs `9:16`, pencahayaan pada ROI torso (*anti-backlight*), serta diagnosis ArUco (`mirrored`, `wrong_id`, `rotated`). |
 | [`app/core/calibration.py`](../app/core/calibration.py) | Kalibrasi diam 3 detik memakai median (`>= 5` frame valid), proporsi antropometrik terstandar (`0.897`/`0.876`), `circular_mean_deg` untuk sudut, dan jarak kamera dinamis (`baseline_distance_cm`) via pin-hole atau PnP ArUco. |
 | [`app/core/step_counter.py`](../app/core/step_counter.py) | Penghitung langkah kaki dengan kompensasi skala maju/mundur, pilihan sensitivitas `standard` (`0.075 / 0.030`) vs `low_lift` (`0.052 / 0.020`), fiksasi fast-step latch, debounce perpindahan lutut/mata kaki 3 frame, dan pelacakan oklusi per kaki (`0.95 s`). |
+| [`app/core/clinical_criteria.py`](../app/core/clinical_criteria.py) | Standar medis adaptif (50 langkah: `≤ 30°`, `< 50 cm`; 100 langkah: `≤ 45°`, `< 100 cm`), radius perpindahan 2D, klasifikasi 4 status klinis, normalisasi protokol, dan generator narasi dual-audience (`interpret_test_summary`). |
 | [`app/core/session_engine.py`](../app/core/session_engine.py) | State machine `IDLE -> PRECHECK -> CALIBRATING -> READY_COUNTDOWN -> RUNNING -> REVIEW`, *phase unwrapping* sudut yaw, `est_lateral_shift_cm` & `est_forward_shift_cm` perspekif dinamis, `sway` OLS detrended, dan penguncian metrik 2-step landing median tepat di langkah target. |
 | [`app/audio/cue_player.py`](../app/audio/cue_player.py) | Pemutar 6 file `.wav` offline (`kalibrasi`, `mulai`, `setengah`, `selesai`, `siap_beep`, `gagal`) melalui `PySide6.QtMultimedia.QSoundEffect` (*lazy-loaded* pasca first-paint) dengan dukungan mute. |
 | [`app/data/database.py`](../app/data/database.py) | Layer SQLite (`WAL` mode + `foreign_keys=ON`) dengan kolom snapshot (`participant_name_snapshot`, `participant_age_snapshot`, `participant_gender_snapshot`, `participant_height_cm_snapshot`) dan migrasi/backfill otomatis. |
@@ -69,10 +70,16 @@ Seluruh provider orientasi (`PoseOrientationProvider`, `ArucoOrientationProvider
 
 ### Aturan Klasifikasi & Metrik yang Disimpan
 - **Arah Rotasi (`rotation_direction`):** `'Netral'` jika `|final_yaw_deg| < 5.0°`, `'Kiri'` jika `<= -5.0°`, `'Kanan'` jika `>= 5.0°`.
-- **Status Klinis Referensi (`clinical_flag`):**
-  - `'Tidak Lengkap'`: apabila `step_count < target_steps` (mis. berhenti manual lebih awal).
-  - `'Deviasi Signifikan'`: apabila `step_count >= target_steps` dan `|final_yaw_deg| >= 30.0°`.
-  - `'Normal'`: apabila `step_count >= target_steps` dan `|final_yaw_deg| < 30.0°`.
+- **Ambang Protokol Baku (`resolve_clinical_thresholds`):**
+  - **50 Langkah (Standar):** Batas rotasi `30,0°`, batas pergeseran 2D `50,0 cm`.
+  - **100 Langkah (Lanjutan):** Batas rotasi `45,0°`, batas pergeseran 2D `100,0 cm`.
+- **Jarak Pergeseran Total 2D:** `sqrt(est_lateral_shift_cm^2 + est_forward_shift_cm^2)` (dengan catatan geser maju adalah estimasi kamera tunggal).
+- **Status Klinis Referensi (`clinical_flag` & kode SPSS `clinical_flag_code`):**
+  - `'Tidak Lengkap'` (`0`): apabila `step_count < target_steps` (mis. berhenti manual lebih awal).
+  - `'Normal'` (`1`): apabila selesai penuh, `|final_yaw_deg| < batas_yaw`, dan `total_displacement_cm < batas_geser`.
+  - `'Deviasi Signifikan'` (`2`): apabila selesai penuh dan `|final_yaw_deg| >= batas_yaw` (baik disertai geser berlebih maupun tidak).
+  - `'Perlu Perhatian (Pergeseran)'` (`3`): apabila selesai penuh, `|final_yaw_deg| < batas_yaw`, tetapi `total_displacement_cm >= batas_geser`.
+- **Status Pergeseran Terpisah (`displacement_flag` & kode SPSS `displacement_flag_code`):** `0 = Tidak Lengkap`, `1 = Normal`, `2 = Perlu Perhatian`. Data historis di SQLite tetap dipertahankan apa adanya (*immutable*) saat dibaca di `5. Riwayat` maupun diekspor.
 - **Ringkasan Kemiringan (*Tilt*):** Menyimpan tiga angka sekaligus — `mean_tilt_deg` (bertanda, menunjukkan arah condong rata-rata), `mean_abs_tilt_deg` (absolut, rata-rata besar goyangan), dan `max_abs_tilt_deg` (absolut, puncak kemiringan).
 - **Goyangan & Pergeseran:** `sway_range_cm`, `sway_rms_cm`, serta `est_lateral_shift_cm` dan `est_forward_shift_cm` yang secara eksplisit dilabeli **"Estimasi"**.
 
@@ -95,11 +102,11 @@ Seluruh provider orientasi (`PoseOrientationProvider`, `ArucoOrientationProvider
 
 1. **`1. Peserta` (`ParticipantScreen`):** Input & cek **NIM** (otomatis dinormalisasi `strip().upper()`). Jika NIM sudah terdaftar, profil terisi otomatis beserta jumlah riwayat tes; jika baru, isi Nama, Usia (opsional), Jenis Kelamin, dan **Tinggi Badan (`50–250 cm`)**.
 2. **`2. Persiapan` (`PrepScreen`):** Pilih perangkat kamera + tombol `Refresh Kamera` (dilindungi `_camera_probing` agar worker tidak menyala prematur saat probing DirectShow), atur `Rotasi` (`0°/90°/180°/270°`), pisahkan **`Koreksi Input Kamera Depan Terbalik (Un-Mirror Sensor)`** (komputasi CV) dan **`Tampilan Layar Seperti Cermin (Hanya Visual)`** (preview VideoCanvas), pilih mode sensor (`Kamera Pose` / `Kamera + ArUco`), pilih **Mode Mulai Kalibrasi** (`Manual` atau `Otomatis`), dan verifikasi 5 lampu indikator kesiapan (termasuk diagnosis `Terbalik`, `Salah ID`, `Miring / Terbalik`, dan `Mode Darurat`). Sticky tombol `Mulai Kalibrasi` berada di luar area gulir agar selalu terlihat pada layar `1366×768` (`125% DPI`).
-3. **`3. Tes FST` (`TestScreen`):** Kalibrasi dua fase — 3 detik mata terbuka untuk baseline (`KALIBRASI DIAM — Mata tetap terbuka...`) dilanjutkan fase `READY_COUNTDOWN` (`TUTUP MATA — ...`) setelah aba-aba *Mulai* diputar hingga *beep* tanda langkah dimulai; menampilkan counter besar `XX / target`, arah anatomi & nilai live (`Yaw`, `Tilt`, `Sway`, `Durasi`). Tombol `Batalkan / Ulangi` meminta konfirmasi bila tes berjalan atau sudah merekam langkah.
-4. **`4. Review` (`ReviewScreen`):** Menampilkan ringkasan metrik klinis, status referensi + disclaimer, grafik (`MetricsChart`), `Catatan Pemeriksa`, serta 3 opsi simpan (`Simpan & Peserta Baru`, `Simpan & Ulangi Peserta Ini`, `Simpan & Lihat Riwayat`) atau `Buang & Ulangi Tes` (dengan dialog konfirmasi).
-5. **`5. Riwayat` (`HistoryScreen`):** Pencarian NIM/Nama & filter tanggal dengan label dinamis jumlah sesi pada tombol ekspor saat terfilter, pratinjau detail & grafik sesi terpilih, hapus sesi, serta ekspor **`Export CSV`** dan **`Export Excel (.xlsx)`** ke `data/exports/`.
+3. **`3. Tes FST` (`TestScreen`):** Kalibrasi dua fase — 3 detik mata terbuka untuk baseline (`KALIBRASI DIAM — Mata tetap terbuka...`) dilanjutkan fase `READY_COUNTDOWN` (`TUTUP MATA — ...`) setelah aba-aba *Mulai* diputar hingga *beep* tanda langkah dimulai; menampilkan counter besar `XX / target`, info batas protokol aktif (`30°/50 cm` atau `45°/100 cm`), arah anatomi & nilai live (`Yaw`, `Tilt`, `Sway`, `Durasi`). Tombol `Batalkan / Ulangi` meminta konfirmasi bila tes berjalan atau sudah merekam langkah.
+4. **`4. Review` (`ReviewScreen`):** Menampilkan banner interpretasi bahasa manusia + disclaimer, 1 baris 4 kartu metrik utama dengan badge batas normal & tooltip, komponen tab `ResultVisualizationTabs` (**Tab 1: `Peta Lantai Fukuda`**, **Tab 2: `Grafik Waktu (Yaw & Sway)`**, **Tab 3: `Rincian Klinis`**), `Catatan Pemeriksa`, serta 3 opsi simpan (`Simpan & Peserta Baru`, `Simpan & Ulangi Peserta Ini`, `Simpan & Lihat Riwayat`) atau `Buang & Ulangi Tes` (dengan dialog konfirmasi).
+5. **`5. Riwayat` (`HistoryScreen`):** Pencarian NIM/Nama & filter tanggal dengan label dinamis jumlah sesi pada tombol ekspor saat terfilter, banner interpretasi historis (tanpa mengubah `clinical_flag` lama di DB) + `ResultVisualizationTabs`, hapus sesi, serta ekspor **`Export CSV`** dan **`Export Excel (.xlsx)`** ke `data/exports/`.
 
-Dialog **Pengaturan** di bilah atas memungkinkan perubahan `target_steps` (`1–500`), **Sensitivitas Langkah** (`standard` / `low_lift`), **Profil Lensa ArUco** (`auto` / `webcam` / `phone`), dan mute audio, dengan seluruh preferensi tersimpan otomatis ke `data/settings.json`.
+Dialog **Pengaturan** di bilah atas mengunci **Protokol Tes FST** ke 2 standar medis (**50 Langkah** atau **100 Langkah**), **Sensitivitas Langkah** (`standard` / `low_lift`), **Profil Lensa ArUco** (`auto` / `webcam` / `phone`), dan mute audio, dengan seluruh preferensi tersimpan otomatis ke `data/settings.json`.
 
 ---
 

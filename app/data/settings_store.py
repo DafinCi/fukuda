@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from app.core.clinical_criteria import normalize_protocol_steps
 from app.models.domain import UserSettings
 
 _VALID_ROTATIONS = {0, 90, 180, 270}
@@ -32,7 +33,9 @@ def _coerce_settings(raw: Any) -> UserSettings:
     cam_idx = _int("camera_index", defaults.camera_index, min_v=0, max_v=99)
     rot_raw = _int("rotation_deg", defaults.rotation_deg, min_v=0, max_v=270)
     rot_deg = rot_raw if rot_raw in _VALID_ROTATIONS else defaults.rotation_deg
-    target_steps = _int("target_steps", defaults.target_steps, min_v=1, max_v=500)
+    target_steps = normalize_protocol_steps(
+        _int("target_steps", defaults.target_steps, min_v=1, max_v=500)
+    )
 
     def _choice(key: str, valid: set[str], default: str) -> str:
         val = raw.get(key, default)

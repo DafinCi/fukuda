@@ -2,7 +2,7 @@
 
 Aplikasi desktop Windows **100% offline** untuk membantu pengukuran **Fukuda Stepping Test (FST)** secara objektif, konsisten, dan ramah bagi pengguna non-developer (mahasiswa/praktisi fisioterapi).
 
-Aplikasi menghitung langkah kaki di tempat (default **50 langkah** dengan mata tertutup dan lengan lurus ke depan), memantau sudut rotasi badan (*yaw* & arah anatomi **Kiri/Kanan/Netral**), kemiringan badan (*tilt*), goyangan lateral (*sway*), serta menyimpan riwayat peserta & hasil tes ke **SQLite lokal** dengan ekspor langsung ke **CSV** dan **Excel (`.xlsx`)** siap olah di SPSS/Excel.
+Aplikasi menghitung langkah kaki di tempat pada **2 protokol medis baku** (**50 langkah** atau **100 langkah** dengan mata tertutup dan lengan lurus ke depan), memantau sudut rotasi badan (*yaw* & arah anatomi **Kiri/Kanan/Netral**), pergeseran 2D (*samping* & estimasi *maju*), kemiringan badan (*tilt*), goyangan lateral (*sway*), serta menampilkan hasil secara ramah bagi pengguna awam maupun tenaga medis melalui **Banner Interpretasi**, **Peta Lantai Fukuda (tampak atas)**, **Grafik Waktu**, dan **Rincian Klinis**, lalu menyimpan riwayat ke **SQLite lokal** dengan ekspor **CSV** dan **Excel (`.xlsx`)** siap olah SPSS.
 
 > **Catatan Klinis:** Hasil ini merupakan data bantu pengukuran Fukuda Stepping Test, bukan diagnosis medis mandiri. Metrik perpindahan lateral dan maju dari kamera tunggal dilabeli sebagai **Estimasi**.
 
@@ -22,8 +22,9 @@ Aplikasi menghitung langkah kaki di tempat (default **50 langkah** dengan mata t
   - Tidak pernah aktif saat `Mode Darurat` dicentang, dan otomatis **dijeda (`DISARMED`)** bila kalibrasi gagal / tes dibatalkan / hasil dibuang hingga peserta melangkah keluar frame `≥ 1 detik` atau operator menekan **`Aktifkan Auto-Start Lagi`**.
 - **Penghitung Langkah Tahan Gangguan:** Dilengkapi *hysteresis*, alternasi kiri–kanan, **kompensasi skala maju/mundur** (*forward-drift perspective scale*), pilihan sensitivitas langkah (`Standar ~6,5 cm` vs `Langkah Rendah / Lansia ~4,5 cm`), *debounce* pergantian lutut/mata kaki, serta *fallback* otomatis ke lutut apabila pergelangan kaki terpotong *frame*.
 - **Aba-aba Suara Bahasa Indonesia Offline:** Memutar file `.wav` bawaan saat kalibrasi, mulai tes, setengah target langkah, selesai, serta peringatan gagal (`gagal.wav`) bila kalibrasi gagal atau kamera terputus saat tes berlangsung.
+- **Standar Klinis Adaptif & Visualisasi Dual-Audience:** Mendukung protokol **50 langkah** (normal `≤ 30°` & `< 50 cm`) dan **100 langkah** (normal `≤ 45°` & `< 100 cm`) dengan klasifikasi 4 status (`Normal`, `Perlu Perhatian (Pergeseran)`, `Deviasi Signifikan`, `Tidak Lengkap`) serta tab **Peta Lantai Fukuda**, **Grafik Waktu (Yaw & Sway)**, dan **Rincian Klinis**.
 - **Alur Pasca-Tes Fleksibel & Pengaman Demo:** Menyediakan 3 tombol aksi setelah tes (`Simpan & Peserta Baru`, `Simpan & Ulangi Peserta Ini`, `Simpan & Lihat Riwayat`), stop manual (`Tidak Lengkap`), konfirmasi pembatalan/pembuangan, dan persistensi preferensi lokal (`data/settings.json`).
-- **Penyimpanan Lokal & Ekspor SPSS:** Deduplikasi peserta berbasis NIM dengan snapshot profil (`nama`, `usia`, `jenis kelamin`, `tinggi badan`) per sesi di SQLite (`data/fukuda.db`), dan ekspor **CSV (UTF-8-SIG)** serta **Excel (`.xlsx` 3 tab: `Data FST`, `Data SPSS`, `Keterangan`)** dengan sanitasi formula dan label klinis Indonesia.
+- **Penyimpanan Lokal & Ekspor SPSS:** Deduplikasi peserta berbasis NIM dengan snapshot profil (`nama`, `usia`, `jenis kelamin`, `tinggi badan`) per sesi di SQLite (`data/fukuda.db`), dan ekspor **CSV (UTF-8-SIG)** serta **Excel (`.xlsx` 3 tab: `Data FST`, `Data SPSS`, `Keterangan`)** lengkap dengan `total_displacement_cm`, `displacement_flag_code`, ambang protokol, dan kode SPSS `clinical_flag_code` (`0..3`).
 - **Siap Paket Portabel Windows & Fase 2 IMU:** Dibungkus sebagai folder portabel Windows tanpa perlu instalasi Python di laptop teman, serta sudah menyertakan arsitektur `OrientationProvider` + library `bleak` & `pyserial` untuk integrasi opsional sensor **IMU 6-DOF** pada tahap selanjutnya.
 
 ---
@@ -80,7 +81,7 @@ uv run --no-sync pytest -W error -v
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1
   ```
-- **Build Patch Update Cepat (`FukudaFST-Patch.zip` `< 100 KB`, hanya folder `app/*.py`):**
+- **Build Patch Update Cepat (`FukudaFST-Patch.zip` `< 150 KB`, hanya folder `app/*.py`):**
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1 -PatchOnly
   ```

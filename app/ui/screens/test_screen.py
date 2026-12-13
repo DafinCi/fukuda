@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.core.clinical_criteria import resolve_clinical_thresholds
 from app.models.domain import LiveMetrics
 from app.ui.styles import format_clinical_angle_deg
 from app.ui.widgets.video_canvas import VideoCanvas
@@ -105,6 +106,13 @@ class TestScreen(QWidget):
         self.step_progress.setTextVisible(False)
         panel_layout.addWidget(self.step_progress)
 
+        self.protocol_hint_label = QLabel()
+        self.protocol_hint_label.setObjectName("MutedLabel")
+        self.protocol_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.protocol_hint_label.setStyleSheet("font-size: 8.5pt; background-color: transparent;")
+        self._refresh_protocol_hint()
+        panel_layout.addWidget(self.protocol_hint_label)
+
         self.direction_label = QLabel("● Netral")
         self.direction_label.setObjectName("DirectionBanner")
         self.direction_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -193,6 +201,15 @@ class TestScreen(QWidget):
                 return
         self.cancel_requested.emit()
 
+    def _refresh_protocol_hint(self) -> None:
+        th = resolve_clinical_thresholds(self._target_steps)
+        hint = (
+            f"Protokol {th.protocol_steps} langkah · "
+            f"Batas referensi ≤ {th.yaw_threshold_deg:g}° & < {th.displacement_threshold_cm:g} cm"
+        )
+        if self.protocol_hint_label.text() != hint:
+            self.protocol_hint_label.setText(hint)
+
     def set_target_steps(self, target_steps: int) -> None:
         """Update target step count shown on counter and progress bar."""
         self._target_steps = max(1, int(target_steps))
@@ -203,6 +220,7 @@ class TestScreen(QWidget):
         except ValueError:
             current_steps = 0
         self.step_counter_label.setText(f"{current_steps} / {self._target_steps}")
+        self._refresh_protocol_hint()
 
     def show_calibrating(self, target_steps: int, duration_s: float = 3.0) -> None:
         """Initialize the 3-second calibration countdown overlay."""
@@ -214,8 +232,12 @@ class TestScreen(QWidget):
             self.step_counter_label.setText(f"0 / {self._target_steps}")
             self.step_progress.setRange(0, self._target_steps)
             self.step_progress.setValue(0)
+            self._refresh_protocol_hint()
             self.direction_label.setText("● Netral")
             self.yaw_value_label.setText("0.0°")
+            self.yaw_value_label.setStyleSheet(
+                "font-size: 14pt; font-weight: 700; color: #0F172A; background-color: transparent;"
+            )
             self.tilt_value_label.setText("0.0°")
             self.sway_value_label.setText("0.0 cm")
             self.elapsed_value_label.setText("0.0 dtk")
@@ -239,6 +261,8 @@ class TestScreen(QWidget):
             self._current_steps = int(metrics.step_count)
             target = max(1, int(metrics.target_steps))
             self._target_steps = target
+            self._refresh_protocol_hint()
+            th = resolve_clinical_thresholds(target)
             step_text = f"{metrics.step_count} / {target}"
             if self.step_counter_label.text() != step_text:
                 self.step_counter_label.setText(step_text)
@@ -257,8 +281,17 @@ class TestScreen(QWidget):
             if self.direction_label.text() != dir_text:
                 self.direction_label.setText(dir_text)
 
+            yaw_txt = format_clinical_angle_deg(metrics.yaw_deg, threshold_deg=th.yaw_threshold_deg)
+            yaw_color = (
+                "#B91C1C"
+                if math.isfinite(metrics.yaw_deg) and abs(metrics.yaw_deg) >= th.yaw_threshold_deg
+                else "#0F172A"
+            )
+            self.yaw_value_label.setStyleSheet(
+                f"font-size: 14pt; font-weight: 700; color: {yaw_color}; background-color: transparent;"
+            )
             for lbl, txt in (
-                (self.yaw_value_label, format_clinical_angle_deg(metrics.yaw_deg)),
+                (self.yaw_value_label, yaw_txt),
                 (self.tilt_value_label, f"{metrics.tilt_deg:+.1f}°"),
                 (self.sway_value_label, f"{metrics.sway_cm:+.1f} cm"),
                 (self.elapsed_value_label, f"{metrics.elapsed_s:.1f} dtk"),

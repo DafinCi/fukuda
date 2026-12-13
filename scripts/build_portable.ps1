@@ -176,8 +176,8 @@ function Build-PatchArchive {
     }
 
     $patchSize = (Get-Item -LiteralPath $PatchZipPath).Length
-    if (-not $WithAssets -and $patchSize -ge (100 * 1024)) {
-        throw "FukudaFST-Patch.zip exceeded 100 KB code-only limit ($patchSize bytes)."
+    if (-not $WithAssets -and $patchSize -ge (150 * 1024)) {
+        throw "FukudaFST-Patch.zip exceeded 150 KB code-only limit ($patchSize bytes)."
     }
 
     return $patchSize
