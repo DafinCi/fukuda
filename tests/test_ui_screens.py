@@ -2076,6 +2076,77 @@ def test_styles_settings_coercion_and_dual_audience_tabs_and_viewport_fit(qtbot,
     assert "45°" in ts.protocol_hint_label.text() and "100 cm" in ts.protocol_hint_label.text()
 
 
+def test_prep_screen_camera_combo_displays_real_names_tooltips_and_forwards_backend(
+    qtbot, tmp_path
+):
+    import json
+    from PySide6.QtCore import Qt
+
+    from app.core.camera import CameraDevice
+
+    cfg = load_config(base_dir=tmp_path)
+    db = Database(cfg.db_path)
+    db.initialize()
+
+    backend_calls: list[str] = []
+
+    class _BackendTrackingWorker(_FakeVisionWorker):
+        def set_camera_backend(self, backend: str) -> None:
+            backend_calls.append(backend)
+
+    workers: list[_BackendTrackingWorker] = []
+
+    def _make_worker(c):
+        w = _BackendTrackingWorker(c)
+        workers.append(w)
+        return w
+
+    cameras = [
+        CameraDevice(index=0, name="0 · DroidCam Video", backend="MSMF"),
+        CameraDevice(index=1, name="1 · V2157 (Windows Virtual Camera)", backend="MSMF"),
+    ]
+    win = MainWindow(
+        config=cfg,
+        db=db,
+        start_camera=False,
+        worker_factory=_make_worker,
+        camera_lister=lambda: cameras,
+    )
+    qtbot.addWidget(win)
+
+    ps = win.participant_screen
+    ps.nim_input.setText("220555")
+    ps.name_input.setText("Nadia")
+    ps.age_input.setText("24")
+    ps.height_input.setText("165")
+    ps.continue_button.click()
+
+    prep = win.prep_screen
+    qtbot.waitUntil(lambda: prep.camera_combo.count() == 2, timeout=4000)
+
+    assert prep.camera_combo.itemText(0) == "0 · DroidCam Video"
+    assert prep.camera_combo.itemText(1) == "1 · V2157 (Windows Virtual Camera)"
+    assert prep.camera_combo.itemData(0) == 0
+    assert prep.camera_combo.itemData(1) == 1
+    assert prep.camera_combo.itemData(1, Qt.ItemDataRole.ToolTipRole) == (
+        "1 · V2157 (Windows Virtual Camera)"
+    )
+    assert prep.camera_combo.toolTip() == "0 · DroidCam Video"
+    assert prep.selected_camera_backend() == "MSMF"
+    assert backend_calls[-1] == "MSMF"
+
+    prep.camera_combo.setCurrentIndex(1)
+    assert prep.camera_combo.toolTip() == "1 · V2157 (Windows Virtual Camera)"
+    assert prep.selected_camera_backend() == "MSMF"
+    assert backend_calls[-1] == "MSMF"
+
+    saved = json.loads((cfg.data_dir / "settings.json").read_text(encoding="utf-8"))
+    assert saved["camera_index"] == 1
+    assert "camera_name" not in saved
+    win.close()
+
+
+
 
 
 

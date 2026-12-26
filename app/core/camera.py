@@ -1,6 +1,7 @@
 """Camera enumeration, stream capture, and orientation normalization helpers."""
 
 from dataclasses import dataclass
+import os
 import sys
 from typing import Any
 
@@ -20,6 +21,50 @@ class CameraDevice:
 
     index: int
     name: str
+    backend: str = ""
+
+
+def format_camera_label(index: int, raw_name: str) -> str:
+    """Format a user-facing numbered camera label from a device name."""
+    cleaned = str(raw_name or "").strip()
+    if not cleaned:
+        cleaned = f"Kamera {int(index)}"
+    return f"{int(index)} · {cleaned}"
+
+
+def _query_qt_video_inputs() -> list[Any]:
+    """Passively query OS video capture devices via Qt Multimedia without opening streams."""
+    try:
+        from PySide6.QtMultimedia import QMediaDevices
+
+        return list(QMediaDevices.videoInputs())
+    except Exception:
+        return []
+
+
+def _enumerate_qt_cameras(max_index: int) -> list[CameraDevice]:
+    """Build ``CameraDevice`` entries from passive Qt device metadata."""
+    if max_index <= 0:
+        return []
+    raw_inputs = _query_qt_video_inputs()
+    if not raw_inputs:
+        return []
+
+    backend = "MSMF" if sys.platform == "win32" else ""
+    devices: list[CameraDevice] = []
+    for index, device in enumerate(raw_inputs[:max_index]):
+        try:
+            description = str(device.description() or "").strip()
+        except Exception:
+            description = ""
+        devices.append(
+            CameraDevice(
+                index=index,
+                name=format_camera_label(index, description),
+                backend=backend,
+            )
+        )
+    return devices
 
 
 def transform_frame(
@@ -124,9 +169,15 @@ def _open_capture(index: int) -> cv2.VideoCapture | None:
 
 
 def list_cameras(max_index: int = 6) -> list[CameraDevice]:
-    """Probe camera indices ``0..max_index-1`` without leaking open device handles."""
+    """Discover available video devices passively via Qt, falling back to OpenCV probing."""
     if max_index < 0:
         raise ValueError(f"max_index must be non-negative, got {max_index!r}")
+    if max_index == 0:
+        return []
+
+    qt_devices = _enumerate_qt_cameras(max_index)
+    if qt_devices:
+        return qt_devices
 
     devices: list[CameraDevice] = []
     for index in range(max_index):
@@ -136,35 +187,45 @@ def list_cameras(max_index: int = 6) -> list[CameraDevice]:
         try:
             backend = ""
             try:
-                backend = str(cap.getBackendName() or "").strip()
+                backend = str(cap.getBackendName() or "").strip().upper()
             except Exception:
                 backend = ""
             label = f"Camera {index} ({backend})" if backend else f"Camera {index}"
-            devices.append(CameraDevice(index=index, name=label))
+            devices.append(CameraDevice(index=index, name=label, backend=backend))
         finally:
             cap.release()
     return devices
 
 
 class CameraStream:
-    """Managed OpenCV VideoCapture wrapper with Windows DirectShow fallback."""
+    """Managed OpenCV VideoCapture wrapper with Windows MSMF/DirectShow fallback."""
 
-    def __init__(self, index: int = 0) -> None:
+    def __init__(self, index: int = 0, preferred_backend: str = "") -> None:
         if index < 0:
             raise ValueError(f"Camera index must be non-negative, got {index!r}")
         self.index = int(index)
+        self.preferred_backend = str(preferred_backend or "").strip().upper()
         self._cap: cv2.VideoCapture | None = None
         self._prefetched_frame: np.ndarray | None = None
 
     def open(self) -> bool:
-        """Open camera stream, automatically falling back from MJPG/DSHOW green frames."""
+        """Open camera stream, aligning backend with enumeration and falling back safely."""
         self.release()
         if sys.platform == "win32":
-            attempts: list[tuple[int | None, bool]] = [
-                (cv2.CAP_DSHOW, True),
-                (cv2.CAP_DSHOW, False),
-                (None, False),
-            ]
+            if self.preferred_backend == "MSMF":
+                os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+                msmf_api = getattr(cv2, "CAP_MSMF", None)
+                attempts: list[tuple[int | None, bool]] = [
+                    (msmf_api, True),
+                    (msmf_api, False),
+                    (cv2.CAP_DSHOW, False),
+                ]
+            else:
+                attempts = [
+                    (cv2.CAP_DSHOW, True),
+                    (cv2.CAP_DSHOW, False),
+                    (None, False),
+                ]
         else:
             attempts = [
                 (None, True),

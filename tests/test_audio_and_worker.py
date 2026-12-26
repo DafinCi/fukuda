@@ -1104,3 +1104,51 @@ def test_vision_worker_preserves_queued_lens_and_sensitivity_across_sync_calls(q
     assert worker.stop_worker() is True
 
 
+def test_vision_worker_forwards_camera_backend_to_default_camera_stream(qtbot, monkeypatch):
+    cfg = load_config()
+    blank_frame = np.full((240, 320, 3), 180, dtype=np.uint8)
+    created: list[tuple[int, str]] = []
+
+    class _FakeStream:
+        def __init__(self, index: int = 0, preferred_backend: str = "") -> None:
+            self.index = index
+            self.preferred_backend = preferred_backend
+            self.released = False
+            created.append((index, preferred_backend))
+
+        def open(self) -> bool:
+            return True
+
+        def read(self):
+            time.sleep(0.01)
+            return True, blank_frame.copy()
+
+        def release(self) -> None:
+            self.released = True
+
+    monkeypatch.setattr("app.workers.vision_worker.CameraStream", _FakeStream)
+    detector = _RecordingPoseDetector(
+        pose_fn=lambda f, ts: _standing_pose(
+            ts / 1000.0, frame_width=f.shape[1], frame_height=f.shape[0]
+        )
+    )
+    worker = VisionWorker(
+        config=cfg,
+        pose_detector_factory=lambda path: detector,
+    )
+
+    worker.set_camera_backend("MSMF")
+    worker.configure(1, 0, False, "camera_pose")
+    worker.begin_precheck(170.0, "camera_pose", target_steps=50)
+    worker.start()
+
+    qtbot.waitUntil(lambda: len(created) >= 1, timeout=4000)
+    assert created[0] == (1, "MSMF")
+
+    worker.set_camera_backend("DSHOW")
+    qtbot.waitUntil(lambda: len(created) >= 2, timeout=4000)
+    assert created[1] == (1, "DSHOW")
+    assert worker.stop_worker() is True
+
+
+

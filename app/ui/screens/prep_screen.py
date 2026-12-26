@@ -48,6 +48,7 @@ class PrepScreen(QWidget):
         self._mirror_warning_message = ""
         self._preferred_camera_index = 0
         self._cameras_populated = False
+        self._camera_backends: dict[int, str] = {}
 
         self._build_ui()
         self._connect_signals()
@@ -140,7 +141,16 @@ class PrepScreen(QWidget):
         cam_row = QHBoxLayout()
         cam_row.setSpacing(8)
         self.camera_combo = QComboBox()
-        self.camera_combo.addItem("Kamera 0 (Default)", 0)
+        self.camera_combo.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.camera_combo.setMinimumWidth(140)
+        self.camera_combo.addItem("0 · Kamera 0 (Default)", 0)
+        self.camera_combo.setItemData(
+            0, "0 · Kamera 0 (Default)", Qt.ItemDataRole.ToolTipRole
+        )
+        self.camera_combo.setToolTip("0 · Kamera 0 (Default)")
         self.refresh_cameras_button = QPushButton("Refresh Kamera")
         cam_row.addWidget(self.camera_combo, stretch=1)
         cam_row.addWidget(self.refresh_cameras_button)
@@ -339,6 +349,7 @@ class PrepScreen(QWidget):
 
     def _emit_camera_config(self, *_args: object) -> None:
         self._clear_mirror_warning()
+        self._sync_camera_combo_tooltip()
         self._preferred_camera_index = self.selected_camera_index()
         self.camera_config_changed.emit(
             self.selected_camera_index(),
@@ -346,6 +357,9 @@ class PrepScreen(QWidget):
             self.is_mirrored(),
             self.selected_sensor_mode(),
         )
+
+    def _sync_camera_combo_tooltip(self) -> None:
+        self.camera_combo.setToolTip(self.camera_combo.currentText())
 
     def set_participant(self, participant: Participant | None, target_steps: int) -> None:
         """Update active participant header and target step count."""
@@ -383,16 +397,27 @@ class PrepScreen(QWidget):
         target_idx = (
             previous_idx if self._cameras_populated else self._preferred_camera_index
         )
+        self._camera_backends.clear()
         self.camera_combo.blockSignals(True)
         self.camera_combo.clear()
         if devices:
             for dev in devices:
-                self.camera_combo.addItem(str(dev.name), int(dev.index))
+                idx = int(dev.index)
+                label = str(dev.name)
+                backend = str(getattr(dev, "backend", "") or "").strip().upper()
+                self._camera_backends[idx] = backend
+                row = self.camera_combo.count()
+                self.camera_combo.addItem(label, idx)
+                self.camera_combo.setItemData(row, label, Qt.ItemDataRole.ToolTipRole)
         else:
-            self.camera_combo.addItem("Kamera 0 (Default)", 0)
+            self.camera_combo.addItem("0 · Kamera 0 (Default)", 0)
+            self.camera_combo.setItemData(
+                0, "0 · Kamera 0 (Default)", Qt.ItemDataRole.ToolTipRole
+            )
 
         match_pos = self.camera_combo.findData(target_idx)
         self.camera_combo.setCurrentIndex(match_pos if match_pos >= 0 else 0)
+        self._sync_camera_combo_tooltip()
         self.camera_combo.blockSignals(False)
         self._cameras_populated = True
 
@@ -403,6 +428,10 @@ class PrepScreen(QWidget):
         """Return currently selected camera index (non-negative int)."""
         data = self.camera_combo.currentData()
         return int(data) if data is not None else 0
+
+    def selected_camera_backend(self) -> str:
+        """Return preferred capture backend for the currently selected camera, if known."""
+        return self._camera_backends.get(self.selected_camera_index(), "")
 
     def selected_rotation_deg(self) -> int:
         """Return selected frame rotation in degrees (0, 90, 180, or 270)."""
@@ -436,6 +465,7 @@ class PrepScreen(QWidget):
             cam_pos = self.camera_combo.findData(int(settings.camera_index))
             if cam_pos >= 0:
                 self.camera_combo.setCurrentIndex(cam_pos)
+            self._sync_camera_combo_tooltip()
             rot_pos = self.rotation_combo.findData(int(settings.rotation_deg))
             if rot_pos >= 0:
                 self.rotation_combo.setCurrentIndex(rot_pos)

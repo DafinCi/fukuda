@@ -780,6 +780,8 @@ class MainWindow(QMainWindow):
             if self.active_participant is not None:
                 self._sync_worker_precheck(ensure_running=True)
                 return
+        if self._prep_screen is not None and hasattr(worker, "set_camera_backend"):
+            worker.set_camera_backend(self._prep_screen.selected_camera_backend())
         worker.configure(camera_index, rotation_deg, mirror, sensor_mode)
 
     def _on_frame_ready(self, image: QImage) -> None:
@@ -935,6 +937,8 @@ class MainWindow(QMainWindow):
         mirror = prep.is_mirrored()
         mode = prep.selected_sensor_mode()
 
+        if hasattr(worker, "set_camera_backend"):
+            worker.set_camera_backend(prep.selected_camera_backend())
         if hasattr(worker, "set_lens_profile"):
             worker.set_lens_profile(self._lens_profile)
         if hasattr(worker, "set_step_sensitivity"):

@@ -119,6 +119,7 @@ def test_camera_stream_dshow_fallback_and_list_cameras_releases_handles(monkeypa
 
     monkeypatch.setattr("app.core.camera.cv2.VideoCapture", fake_video_capture)
     monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+    monkeypatch.setattr("app.core.camera._query_qt_video_inputs", lambda: [])
 
     stream = CameraStream(index=0)
     assert stream.open() is True
@@ -132,8 +133,8 @@ def test_camera_stream_dshow_fallback_and_list_cameras_releases_handles(monkeypa
     created_caps.clear()
     devices = list_cameras(max_index=4)
     assert devices == [
-        CameraDevice(index=0, name="Camera 0 (MSMF)"),
-        CameraDevice(index=2, name="Camera 2 (DSHOW)"),
+        CameraDevice(index=0, name="Camera 0 (MSMF)", backend="MSMF"),
+        CameraDevice(index=2, name="Camera 2 (DSHOW)", backend="DSHOW"),
     ]
     assert all(cap.released for cap in created_caps)
 
@@ -398,6 +399,7 @@ def test_camera_stream_requests_720p_mjpg_on_open_but_not_during_list_cameras(mo
         lambda index, api=None: FakeCapture(index, api),
     )
     monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+    monkeypatch.setattr("app.core.camera._query_qt_video_inputs", lambda: [])
 
     devices = list_cameras(max_index=2)
     assert len(devices) == 1
@@ -591,4 +593,164 @@ def test_camera_stream_falls_back_from_corrupt_green_mjpg_to_native_dshow_and_ms
     assert opened_caps[2].released is False
     stream3.release()
     assert opened_caps[2].released is True
+
+
+def test_list_cameras_uses_qt_media_devices_with_numbered_names_without_opening_opencv(monkeypatch):
+    class _FakeQtCameraDevice:
+        def __init__(self, description: str) -> None:
+            self._description = description
+
+        def description(self) -> str:
+            return self._description
+
+    def _forbid_opencv_open(*_args, **_kwargs):
+        raise AssertionError("cv2.VideoCapture must not be called when Qt devices are available")
+
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+    monkeypatch.setattr("app.core.camera.cv2.VideoCapture", _forbid_opencv_open)
+    monkeypatch.setattr(
+        "app.core.camera._query_qt_video_inputs",
+        lambda: [
+            _FakeQtCameraDevice("DroidCam Video"),
+            _FakeQtCameraDevice("V2157 (Windows Virtual Camera)"),
+            _FakeQtCameraDevice("   "),
+        ],
+    )
+
+    devices = list_cameras(max_index=6)
+    assert devices == [
+        CameraDevice(index=0, name="0 · DroidCam Video", backend="MSMF"),
+        CameraDevice(index=1, name="1 · V2157 (Windows Virtual Camera)", backend="MSMF"),
+        CameraDevice(index=2, name="2 · Kamera 2", backend="MSMF"),
+    ]
+    assert list_cameras(max_index=2) == devices[:2]
+
+
+def test_list_cameras_falls_back_to_opencv_when_qt_devices_unavailable(monkeypatch):
+    created_caps: list[object] = []
+
+    class _FallbackCap:
+        def __init__(self, index: int, api: int | None = None) -> None:
+            self.index = index
+            self.api = api
+            self.released = False
+            created_caps.append(self)
+
+        def isOpened(self) -> bool:
+            return self.index == 0 and self.api == cv2.CAP_DSHOW and not self.released
+
+        def getBackendName(self) -> str:
+            return "DSHOW"
+
+        def release(self) -> None:
+            self.released = True
+
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+    monkeypatch.setattr("app.core.camera._query_qt_video_inputs", lambda: [])
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _FallbackCap(index, api),
+    )
+
+    devices = list_cameras(max_index=2)
+    assert devices == [CameraDevice(index=0, name="Camera 0 (DSHOW)", backend="DSHOW")]
+    assert all(cap.released for cap in created_caps)
+
+
+def test_camera_stream_prefers_msmf_when_requested_and_falls_back_safely(monkeypatch):
+    from app.core.camera import _is_corrupt_green_frame
+
+    yuv_zero_green = np.zeros((240, 320, 3), dtype=np.uint8)
+    yuv_zero_green[:, :, 1] = 135
+    real_frame = np.full((240, 320, 3), (95, 110, 125), dtype=np.uint8)
+
+    opened_caps: list[object] = []
+
+    class _MsmfHealthyCap:
+        def __init__(self, index: int, api: int | None = None) -> None:
+            self.index = index
+            self.api = api
+            self.released = False
+            self.hd_requested = False
+            opened_caps.append(self)
+
+        def isOpened(self) -> bool:
+            return not self.released
+
+        def set(self, prop_id: int, value: float) -> bool:
+            if prop_id in (
+                cv2.CAP_PROP_FOURCC,
+                cv2.CAP_PROP_FRAME_WIDTH,
+                cv2.CAP_PROP_FRAME_HEIGHT,
+            ):
+                self.hd_requested = True
+            return True
+
+        def read(self):
+            if self.released:
+                return False, None
+            return True, real_frame.copy()
+
+        def release(self) -> None:
+            self.released = True
+
+    monkeypatch.setattr("app.core.camera.sys.platform", "win32")
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _MsmfHealthyCap(index, api),
+    )
+
+    # Case 1: MSMF healthy on Tier 1 -> opens MSMF directly, never touches DSHOW
+    stream1 = CameraStream(index=1, preferred_backend="MSMF")
+    assert stream1.open() is True
+    assert len(opened_caps) == 1
+    assert opened_caps[0].api == cv2.CAP_MSMF
+    assert opened_caps[0].hd_requested is True
+    stream1.release()
+
+    # Case 2: MSMF + MJPG yields solid green; MSMF native yields healthy frame
+    opened_caps.clear()
+
+    class _MsmfMjpgGreenCap(_MsmfHealthyCap):
+        def read(self):
+            if self.released:
+                return False, None
+            if self.api == cv2.CAP_MSMF and self.hd_requested:
+                return True, yuv_zero_green.copy()
+            return True, real_frame.copy()
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _MsmfMjpgGreenCap(index, api),
+    )
+
+    stream2 = CameraStream(index=1, preferred_backend="MSMF")
+    assert stream2.open() is True
+    assert len(opened_caps) == 2
+    assert opened_caps[0].api == cv2.CAP_MSMF and opened_caps[0].released is True
+    assert opened_caps[1].api == cv2.CAP_MSMF and opened_caps[1].released is False
+    assert opened_caps[1].hd_requested is False
+    ok2, frame2 = stream2.read()
+    assert ok2 is True and frame2 is not None and _is_corrupt_green_frame(frame2) is False
+    stream2.release()
+
+    # Case 3: MSMF fails completely -> falls back cleanly to CAP_DSHOW native
+    opened_caps.clear()
+
+    class _MsmfUnavailableCap(_MsmfHealthyCap):
+        def isOpened(self) -> bool:
+            return self.api == cv2.CAP_DSHOW and not self.released
+
+    monkeypatch.setattr(
+        "app.core.camera.cv2.VideoCapture",
+        lambda index, api=None: _MsmfUnavailableCap(index, api),
+    )
+
+    stream3 = CameraStream(index=1, preferred_backend="MSMF")
+    assert stream3.open() is True
+    assert opened_caps[-1].api == cv2.CAP_DSHOW
+    assert opened_caps[-1].hd_requested is False
+    assert opened_caps[-1].released is False
+    stream3.release()
+
 

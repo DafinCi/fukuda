@@ -57,10 +57,11 @@ class VisionWorker(QThread):
             )
 
         self._config = config
+        self._default_camera_factory = self._create_default_camera_stream
         self._camera_factory = (
             camera_factory
             if camera_factory is not None
-            else (lambda idx: CameraStream(idx))
+            else self._default_camera_factory
         )
         self._pose_detector_factory = (
             pose_detector_factory
@@ -74,6 +75,7 @@ class VisionWorker(QThread):
         self._commands: deque[tuple[Any, ...]] = deque()
 
         self._desired_camera_index = 0
+        self._desired_camera_backend = ""
         self._desired_rotation_deg = 0
         self._desired_mirror = False
         self._active_sensor_mode = "camera_pose"
@@ -95,6 +97,12 @@ class VisionWorker(QThread):
         )
         self._prechecker = PreTestChecker(require_aruco=False)
 
+    def set_camera_backend(self, backend: str) -> None:
+        """Thread-safely update preferred OpenCV capture backend for camera opening."""
+        cleaned = str(backend or "").strip().upper()
+        with self._lock:
+            self._desired_camera_backend = cleaned
+
     def configure(
         self,
         camera_index: int,
@@ -102,6 +110,7 @@ class VisionWorker(QThread):
         mirror: bool,
         sensor_mode: str,
         lens_profile: str | None = None,
+        camera_backend: str | None = None,
     ) -> None:
         """Thread-safely update camera index, frame orientation, sensor mode, and lens profile."""
         idx = int(camera_index)
@@ -122,6 +131,8 @@ class VisionWorker(QThread):
         )
         with self._lock:
             self._desired_camera_index = idx
+            if camera_backend is not None:
+                self._desired_camera_backend = str(camera_backend).strip().upper()
             self._desired_rotation_deg = rot
             self._desired_mirror = bool(mirror)
             self._commands.append(("configure_mode", mode, resolved_lens))
@@ -240,6 +251,7 @@ class VisionWorker(QThread):
         camera: Any | None = None
         pose_detector: Any | None = None
         active_camera_index: int | None = None
+        active_camera_backend: str | None = None
         consecutive_failures = 0
         loop_start_s = time.monotonic()
         last_emit_s: float | None = None
@@ -253,15 +265,19 @@ class VisionWorker(QThread):
                 if self._should_stop():
                     break
 
-                cam_idx, rot_deg, mirror = self._snapshot_config()
+                cam_idx, cam_backend, rot_deg, mirror = self._snapshot_config()
                 pre_infer_sensor_mode = self._active_sensor_mode
 
-                if camera is None or active_camera_index != cam_idx:
+                if (
+                    camera is None
+                    or active_camera_index != cam_idx
+                    or active_camera_backend != cam_backend
+                ):
                     camera_to_close = camera
                     camera = None
                     _safe_close(camera_to_close, "release")
 
-                    candidate = self._camera_factory(cam_idx)
+                    candidate = self._create_camera(cam_idx, cam_backend)
                     camera = candidate
                     if not candidate.open():
                         self.error_occurred.emit(
@@ -269,6 +285,7 @@ class VisionWorker(QThread):
                         )
                         break
                     active_camera_index = cam_idx
+                    active_camera_backend = cam_backend
                     consecutive_failures = 0
 
                 ok, raw_frame = camera.read()
@@ -295,7 +312,7 @@ class VisionWorker(QThread):
                 if self._should_stop():
                     break
                 if self._engine.state == "PRECHECK" and (
-                    self._snapshot_config() != (cam_idx, rot_deg, mirror)
+                    self._snapshot_config() != (cam_idx, cam_backend, rot_deg, mirror)
                     or self._active_sensor_mode != pre_infer_sensor_mode
                 ):
                     continue
@@ -317,13 +334,22 @@ class VisionWorker(QThread):
             _safe_close(pose_detector, "close")
             self._stop_event.clear()
 
+    def _create_default_camera_stream(self, index: int) -> Any:
+        return CameraStream(index)
+
+    def _create_camera(self, index: int, backend: str) -> Any:
+        if self._camera_factory == self._default_camera_factory:
+            return CameraStream(index, preferred_backend=backend)
+        return self._camera_factory(index)
+
     def _should_stop(self) -> bool:
         return self._stop_event.is_set() or self.isInterruptionRequested()
 
-    def _snapshot_config(self) -> tuple[int, int, bool]:
+    def _snapshot_config(self) -> tuple[int, str, int, bool]:
         with self._lock:
             return (
                 self._desired_camera_index,
+                self._desired_camera_backend,
                 self._desired_rotation_deg,
                 self._desired_mirror,
             )
