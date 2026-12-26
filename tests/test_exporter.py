@@ -281,13 +281,13 @@ def test_exporter_supports_displacement_code_3_and_100_step_thresholds(
         ),
     )
     proto100_rec = replace(
-        _record(final_yaw_deg=35.0, est_lateral_shift_cm=20.0),
+        _record(final_yaw_deg=25.0, est_lateral_shift_cm=20.0),
         id=2,
         summary=replace(
             _record().summary,
             target_steps=100,
             step_count=100,
-            final_yaw_deg=35.0,
+            final_yaw_deg=25.0,
             clinical_flag="Normal",
             est_lateral_shift_cm=20.0,
             est_forward_shift_cm=30.0,
@@ -309,7 +309,7 @@ def test_exporter_supports_displacement_code_3_and_100_step_thresholds(
 
         assert r2["clinical_flag_code"] == 1
         assert r2["displacement_flag_code"] == 1
-        assert r2["yaw_threshold_deg"] == 45.0
-        assert r2["displacement_threshold_cm"] == 100.0
+        assert r2["yaw_threshold_deg"] == 30.0
+        assert r2["displacement_threshold_cm"] == 50.0
     finally:
         wb.close()

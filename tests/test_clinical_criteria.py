@@ -70,8 +70,8 @@ def test_protocol_normalization_and_thresholds():
 
     th100 = resolve_clinical_thresholds(100)
     assert th100.protocol_steps == 100
-    assert th100.yaw_threshold_deg == 45.0
-    assert th100.displacement_threshold_cm == 100.0
+    assert th100.yaw_threshold_deg == 30.0
+    assert th100.displacement_threshold_cm == 50.0
 
     with pytest.raises(ValueError):
         resolve_clinical_thresholds(50, yaw_threshold_override_deg=0.0)
@@ -106,17 +106,17 @@ def test_total_displacement_and_4_level_classification():
         == CLINICAL_FLAG_SIGNIFICANT
     )
 
-    # 100-step protocol (45 deg, 100 cm)
+    # 100-step protocol (50 right + 50 left, strict 30 deg & 50 cm thresholds)
     assert (
-        classify_clinical_flag(35.0, 100, 100, lateral_shift_cm=60.0, forward_shift_cm=60.0)
+        classify_clinical_flag(29.9, 100, 100, lateral_shift_cm=30.0, forward_shift_cm=39.9)
         == CLINICAL_FLAG_NORMAL
     )
     assert (
-        classify_clinical_flag(20.0, 100, 100, lateral_shift_cm=60.0, forward_shift_cm=80.0)
+        classify_clinical_flag(20.0, 100, 100, lateral_shift_cm=30.0, forward_shift_cm=40.0)
         == CLINICAL_FLAG_DISPLACEMENT
     )
     assert (
-        classify_clinical_flag(-45.0, 100, 100, lateral_shift_cm=0.0, forward_shift_cm=0.0)
+        classify_clinical_flag(-30.0, 100, 100, lateral_shift_cm=0.0, forward_shift_cm=0.0)
         == CLINICAL_FLAG_SIGNIFICANT
     )
 
@@ -168,16 +168,16 @@ def test_interpret_test_summary_covers_all_5_narratives_and_historical_flag():
         _make_summary(
             target_steps=100,
             step_count=100,
-            final_yaw_deg=50.0,
+            final_yaw_deg=35.0,
             rotation_direction="Kanan",
-            est_lateral_shift_cm=60.0,
-            est_forward_shift_cm=80.0,
+            est_lateral_shift_cm=30.0,
+            est_forward_shift_cm=40.0,
         )
     )
     assert both.evaluated_flag == CLINICAL_FLAG_SIGNIFICANT
     assert both.yaw_exceeded is True and both.displacement_exceeded is True
     assert "Rotasi & Pergeseran" in both.headline
-    assert "100 cm" in both.plain_summary
+    assert "30°" in both.plain_summary and "50 cm" in both.plain_summary
 
     # Historical stored flag preservation with transparent evaluation note
     legacy = _make_summary(

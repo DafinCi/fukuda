@@ -1969,11 +1969,13 @@ def test_styles_settings_coercion_and_dual_audience_tabs_and_viewport_fit(qtbot,
     assert format_clinical_angle_deg(-44.96, threshold_deg=45.0) == "-44.96°"
     assert clinical_flag_variant("Perlu Perhatian (Pergeseran)") == "warn"
 
-    # Legacy settings.json normalization to standard medical protocols (50 / 100)
+    # Legacy v1 settings.json (50) migrates 1x to 100; v2 non-standard normalizes to 50 / 100
     s_path = tmp_path / "settings.json"
-    s_path.write_text(json.dumps({"target_steps": 70}), encoding="utf-8")
+    s_path.write_text(json.dumps({"target_steps": 50}), encoding="utf-8")
+    assert SettingsStore(s_path).load().target_steps == 100
+    s_path.write_text(json.dumps({"settings_version": 2, "target_steps": 70}), encoding="utf-8")
     assert SettingsStore(s_path).load().target_steps == 50
-    s_path.write_text(json.dumps({"target_steps": 120}), encoding="utf-8")
+    s_path.write_text(json.dumps({"settings_version": 2, "target_steps": 120}), encoding="utf-8")
     assert SettingsStore(s_path).load().target_steps == 100
 
     # FukudaFloorMapWidget and ResultVisualizationTabs render across all clinical cases
@@ -2068,12 +2070,15 @@ def test_styles_settings_coercion_and_dual_audience_tabs_and_viewport_fit(qtbot,
     assert "Status tersimpan historis" in hs.detail_body_label.text()
     assert hs.detail_tabs.currentIndex() == 0
 
-    # TestScreen updates active protocol hint dynamically between 50 and 100 steps
-    ts = TestScreen(target_steps=50)
+    # TestScreen defaults to 100 steps and uses strict 30° / 50 cm thresholds for both 50 and 100
+    ts = TestScreen()
     qtbot.addWidget(ts)
+    assert ts.step_counter_label.text() == "0 / 100"
+    assert "100 langkah" in ts.protocol_hint_label.text()
     assert "30°" in ts.protocol_hint_label.text() and "50 cm" in ts.protocol_hint_label.text()
-    ts.set_target_steps(100)
-    assert "45°" in ts.protocol_hint_label.text() and "100 cm" in ts.protocol_hint_label.text()
+    ts.set_target_steps(50)
+    assert "50 langkah" in ts.protocol_hint_label.text()
+    assert "30°" in ts.protocol_hint_label.text() and "50 cm" in ts.protocol_hint_label.text()
 
 
 def test_prep_screen_camera_combo_displays_real_names_tooltips_and_forwards_backend(

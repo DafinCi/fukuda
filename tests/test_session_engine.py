@@ -547,7 +547,7 @@ def test_engine_adaptive_100_step_threshold_and_50_step_displacement_flag():
         start_countdown_duration_s=0.0,
     )
 
-    # 1. 100-step protocol uses 45 deg threshold: 35 deg -> Normal
+    # 1. 100-step protocol uses strict 30 deg / 50 cm thresholds: 35 deg -> Deviasi Signifikan
     eng_100 = FSTSessionEngine(fast_cfg)
     eng_100.begin_precheck(participant_height_cm=170.0, sensor_mode="camera_pose", target_steps=100)
     eng_100.start_calibration(0.0)
@@ -565,7 +565,7 @@ def test_engine_adaptive_100_step_threshold_and_50_step_displacement_flag():
             t += 0.25
     s100 = eng_100.get_summary()
     assert s100 is not None
-    assert s100.clinical_flag == "Normal"
+    assert s100.clinical_flag == "Deviasi Signifikan"
 
     # 2. 50-step protocol with small yaw (10 deg) and >= 50 cm lateral shift -> Perlu Perhatian (Pergeseran)
     eng_50 = FSTSessionEngine(fast_cfg)

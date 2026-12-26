@@ -12,6 +12,7 @@ _VALID_ROTATIONS = {0, 90, 180, 270}
 _VALID_SENSOR_MODES = {"camera_pose", "camera_aruco"}
 _VALID_LENS_PROFILES = {"auto", "webcam", "phone"}
 _VALID_SENSITIVITIES = {"standard", "low_lift"}
+_SETTINGS_VERSION = 2
 
 
 def _coerce_settings(raw: Any) -> UserSettings:
@@ -33,9 +34,17 @@ def _coerce_settings(raw: Any) -> UserSettings:
     cam_idx = _int("camera_index", defaults.camera_index, min_v=0, max_v=99)
     rot_raw = _int("rotation_deg", defaults.rotation_deg, min_v=0, max_v=270)
     rot_deg = rot_raw if rot_raw in _VALID_ROTATIONS else defaults.rotation_deg
-    target_steps = normalize_protocol_steps(
-        _int("target_steps", defaults.target_steps, min_v=1, max_v=500)
-    )
+    schema_version = _int("settings_version", 1, min_v=1, max_v=999)
+    raw_target = raw.get("target_steps")
+    if schema_version < _SETTINGS_VERSION and (
+        raw_target is None
+        or (not isinstance(raw_target, bool) and raw_target == 50)
+    ):
+        target_steps = defaults.target_steps
+    else:
+        target_steps = normalize_protocol_steps(
+            _int("target_steps", defaults.target_steps, min_v=1, max_v=500)
+        )
 
     def _choice(key: str, valid: set[str], default: str) -> str:
         val = raw.get(key, default)
@@ -76,11 +85,15 @@ class SettingsStore:
 
     def save(self, settings: UserSettings) -> None:
         """Atomically persist ``UserSettings`` to ``self.path``."""
-        clean = _coerce_settings(asdict(settings))
+        clean = _coerce_settings(
+            {**asdict(settings), "settings_version": _SETTINGS_VERSION}
+        )
+        payload = asdict(clean)
+        payload["settings_version"] = _SETTINGS_VERSION
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.path.with_suffix(".json.tmp")
         tmp_path.write_text(
-            json.dumps(asdict(clean), indent=2, sort_keys=True),
+            json.dumps(payload, indent=2, sort_keys=True),
             encoding="utf-8",
         )
         tmp_path.replace(self.path)

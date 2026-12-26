@@ -29,7 +29,7 @@ def test_load_config_defaults_and_separated_data_dir(tmp_path: Path):
     assert cfg.logs_dir == tmp_path / "data" / "logs"
     assert cfg.model_path == tmp_path / "app" / "assets" / "models" / "pose_landmarker_full.task"
     assert cfg.audio_dir == tmp_path / "app" / "assets" / "audio"
-    assert cfg.target_steps == 50
+    assert cfg.target_steps == 100
     assert cfg.calibration_duration_s == 3.0
     assert cfg.yaw_neutral_deadzone_deg == 5.0
     assert cfg.yaw_clinical_threshold_deg == 30.0
@@ -207,7 +207,7 @@ def test_new_config_defaults_user_settings_and_focal_estimation():
     assert us.sensor_mode == "camera_pose"
     assert us.lens_profile == "auto"
     assert us.auto_start_enabled is False
-    assert us.target_steps == 50
+    assert us.target_steps == 100
     assert us.muted is False
     assert us.step_sensitivity == "standard"
     with pytest.raises(FrozenInstanceError):
@@ -255,6 +255,20 @@ def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatte
     store.save(custom)
     assert store.load() == custom
 
+    # Legacy v1 settings.json (no settings_version, target_steps: 50) migrates 1x to 100
+    settings_path.write_text(
+        '{"camera_index": 1, "sensor_mode": "camera_aruco", "target_steps": 50}',
+        encoding="utf-8",
+    )
+    migrated = store.load()
+    assert migrated.target_steps == 100
+    assert migrated.camera_index == 1
+    assert migrated.sensor_mode == "camera_aruco"
+
+    # Explicit save of 50 steps writes settings_version >= 2 and is preserved on reload
+    store.save(UserSettings(target_steps=50))
+    assert store.load().target_steps == 50
+
     # Legacy non-standard step counts normalize to nearest standard protocol (50 or 100)
     store.save(UserSettings(target_steps=30))
     assert store.load().target_steps == 50
@@ -267,14 +281,14 @@ def test_settings_store_persistence_clamping_corrupt_fallback_and_angle_formatte
 
     # Out-of-range / invalid values -> sanitized to safe defaults
     settings_path.write_text(
-        '{"camera_index": -3, "rotation_deg": 45, "target_steps": -5, '
+        '{"settings_version": 2, "camera_index": -3, "rotation_deg": 45, "target_steps": -5, '
         '"sensor_mode": "bad", "lens_profile": "wide", "step_sensitivity": "fast"}',
         encoding="utf-8",
     )
     sanitized = store.load()
     assert sanitized.camera_index == 0
     assert sanitized.rotation_deg == 0
-    assert sanitized.target_steps == 50
+    assert sanitized.target_steps == 100
     assert sanitized.sensor_mode == "camera_pose"
     assert sanitized.lens_profile == "auto"
     assert sanitized.step_sensitivity == "standard"

@@ -212,6 +212,6 @@ class UserSettings:
     sensor_mode: str = "camera_pose"
     lens_profile: str = "auto"
     auto_start_enabled: bool = False
-    target_steps: int = 50
+    target_steps: int = 100
     muted: bool = False
     step_sensitivity: str = "standard"

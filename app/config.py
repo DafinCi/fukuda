@@ -17,7 +17,7 @@ class AppConfig:
     logs_dir: Path
     model_path: Path
     audio_dir: Path
-    target_steps: int = 50
+    target_steps: int = 100
     calibration_duration_s: float = 3.0
     yaw_neutral_deadzone_deg: float = 5.0
     yaw_clinical_threshold_deg: float = 30.0

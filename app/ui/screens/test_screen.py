@@ -30,7 +30,7 @@ class TestScreen(QWidget):
     manual_stop_requested = Signal()
     cancel_requested = Signal()
 
-    def __init__(self, target_steps: int = 50, parent: QWidget | None = None) -> None:
+    def __init__(self, target_steps: int = 100, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._target_steps = int(target_steps)
         self._current_state = "IDLE"

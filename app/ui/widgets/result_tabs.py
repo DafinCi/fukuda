@@ -123,8 +123,8 @@ class FukudaFloorMapWidget(QWidget):
             painter.setPen(QPen(QColor("#CBD5E1"), 1.0, Qt.PenStyle.DotLine))
             painter.drawEllipse(QPointF(cx, cy), outer_r_px, outer_r_px)
 
-            # Inner 50 cm ring when on 100-step protocol
-            if th.protocol_steps == 100:
+            # Inner 50 cm reference ring when threshold exceeds 50 cm
+            if th.displacement_threshold_cm > 50.0:
                 r50_px = 50.0 * px_per_cm
                 painter.setPen(QPen(QColor("#94A3B8"), 1.0, Qt.PenStyle.DashLine))
                 painter.drawEllipse(QPointF(cx, cy), r50_px, r50_px)

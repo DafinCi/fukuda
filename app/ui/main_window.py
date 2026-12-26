@@ -94,8 +94,12 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         self.protocol_combo = QComboBox()
-        self.protocol_combo.addItem("Protokol 50 Langkah — Standar (≤ 30°, < 50 cm)", 50)
-        self.protocol_combo.addItem("Protokol 100 Langkah — Lanjutan (≤ 45°, < 100 cm)", 100)
+        self.protocol_combo.addItem(
+            "Protokol 100 Langkah — Standar (50 kanan + 50 kiri, ≤ 30°, < 50 cm)", 100
+        )
+        self.protocol_combo.addItem(
+            "Protokol 50 Langkah — Ringkas (25 kanan + 25 kiri, ≤ 30°, < 50 cm)", 50
+        )
         proto_idx = self.protocol_combo.findData(normalize_protocol_steps(int(target_steps)))
         self.protocol_combo.setCurrentIndex(proto_idx if proto_idx >= 0 else 0)
 
@@ -131,8 +135,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def selected_target_steps(self) -> int:
-        """Return the selected standard FST protocol step count (50 or 100)."""
-        return normalize_protocol_steps(int(self.protocol_combo.currentData() or 50))
+        """Return the selected standard FST protocol step count (100 or 50)."""
+        return normalize_protocol_steps(int(self.protocol_combo.currentData() or 100))
 
 
 def _instantiate_worker(
