@@ -66,7 +66,7 @@ def resolve_clinical_thresholds(
     displacement_threshold_override_cm: float | None = None,
     neutral_deadzone_deg: float = 5.0,
 ) -> ClinicalThresholds:
-    """Return FST clinical reference thresholds (<= 30 deg, < 50 cm for 50 and 100 steps)."""
+    """Return FST clinical reference thresholds (50 steps: <= 30 deg, < 50 cm; 100 steps: <= 30 deg, < 100 cm)."""
     deadzone = float(neutral_deadzone_deg)
     if not math.isfinite(deadzone) or deadzone < 0.0:
         raise ValueError(
@@ -83,7 +83,7 @@ def resolve_clinical_thresholds(
     disp_th = (
         _validate_positive(displacement_threshold_override_cm, "displacement_threshold_cm")
         if displacement_threshold_override_cm is not None
-        else 50.0
+        else (100.0 if is_100 else 50.0)
     )
     return ClinicalThresholds(
         protocol_steps=proto,

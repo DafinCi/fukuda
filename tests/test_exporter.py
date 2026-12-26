@@ -310,6 +310,6 @@ def test_exporter_supports_displacement_code_3_and_100_step_thresholds(
         assert r2["clinical_flag_code"] == 1
         assert r2["displacement_flag_code"] == 1
         assert r2["yaw_threshold_deg"] == 30.0
-        assert r2["displacement_threshold_cm"] == 50.0
+        assert r2["displacement_threshold_cm"] == 100.0
     finally:
         wb.close()

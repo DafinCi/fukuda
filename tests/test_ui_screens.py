@@ -2070,12 +2070,12 @@ def test_styles_settings_coercion_and_dual_audience_tabs_and_viewport_fit(qtbot,
     assert "Status tersimpan historis" in hs.detail_body_label.text()
     assert hs.detail_tabs.currentIndex() == 0
 
-    # TestScreen defaults to 100 steps and uses strict 30° / 50 cm thresholds for both 50 and 100
+    # TestScreen defaults to 100 steps (30° / 100 cm) and switches to 50 steps (30° / 50 cm)
     ts = TestScreen()
     qtbot.addWidget(ts)
     assert ts.step_counter_label.text() == "0 / 100"
     assert "100 langkah" in ts.protocol_hint_label.text()
-    assert "30°" in ts.protocol_hint_label.text() and "50 cm" in ts.protocol_hint_label.text()
+    assert "30°" in ts.protocol_hint_label.text() and "100 cm" in ts.protocol_hint_label.text()
     ts.set_target_steps(50)
     assert "50 langkah" in ts.protocol_hint_label.text()
     assert "30°" in ts.protocol_hint_label.text() and "50 cm" in ts.protocol_hint_label.text()

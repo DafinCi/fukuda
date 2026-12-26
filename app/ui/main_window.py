@@ -95,7 +95,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         self.protocol_combo = QComboBox()
         self.protocol_combo.addItem(
-            "Protokol 100 Langkah — Standar (50 kanan + 50 kiri, ≤ 30°, < 50 cm)", 100
+            "Protokol 100 Langkah — Standar (50 kanan + 50 kiri, ≤ 30°, < 100 cm)", 100
         )
         self.protocol_combo.addItem(
             "Protokol 50 Langkah — Ringkas (25 kanan + 25 kiri, ≤ 30°, < 50 cm)", 50

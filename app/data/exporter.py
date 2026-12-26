@@ -369,8 +369,9 @@ def export_sessions_xlsx(
             (
                 "Standar Protokol Medis & Ambang Batas",
                 "Deadzone arah netral: |Yaw| < 5°. "
-                "Protokol 100 langkah (standar default: 50 kanan + 50 kiri) maupun Protokol 50 langkah (ringkas): "
-                "Normal bila |Yaw| < 30° dan Jarak 2D < 50 cm; "
+                "Protokol 100 langkah (standar default: 50 kanan + 50 kiri): Normal bila |Yaw| < 30° dan Jarak 2D < 100 cm; "
+                "|Yaw| >= 30° = Deviasi Signifikan; Jarak 2D >= 100 cm (Yaw normal) = Perlu Perhatian (Pergeseran). "
+                "Protokol 50 langkah (ringkas): Normal bila |Yaw| < 30° dan Jarak 2D < 50 cm; "
                 "|Yaw| >= 30° = Deviasi Signifikan; Jarak 2D >= 50 cm (Yaw normal) = Perlu Perhatian (Pergeseran).",
             ),
             (
